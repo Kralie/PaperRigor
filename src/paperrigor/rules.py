@@ -1340,9 +1340,13 @@ def audit_manuscript(
     terminology_text: str | None = None,
     ledger_text: str | None = None,
     reading_notes_text: str | None = None,
+    data_claims_path: str | Path | None = None,
+    data_claims_text: str | None = None,
+    data_claims_base_dir: str | Path | None = None,
 ) -> AuditReport:
-    """Run full manuscript audit combining prose/structure rules, BibTeX, terminology, ledger, and reading notes."""
+    """Run full manuscript audit combining prose/structure rules, BibTeX, terminology, ledger, reading notes, and opt-in quantitative data claims."""
     from .bibtex import audit_bibtex
+    from .data_claims import audit_data_claims, load_data_claims, parse_data_claims_text
     from .evidence import audit_evidence_ledger, load_evidence_ledger, parse_evidence_ledger_text
     from .reading import (
         audit_citation_epistemic_alignment,
@@ -1405,6 +1409,35 @@ def audit_manuscript(
         executed_rules.extend(ev_report.executed_rules)
         metrics["ledger_claims"] = len(rows)
 
+    if data_claims_path or data_claims_text:
+        dc_rows = (
+            load_data_claims(data_claims_path)
+            if data_claims_path
+            else parse_data_claims_text(data_claims_text or "")
+        )
+        dc_base: Path | None
+        if data_claims_base_dir is not None:
+            dc_base = Path(data_claims_base_dir)
+        elif data_claims_path:
+            dc_base = Path(data_claims_path).parent
+        elif ms.path and not ms.path.startswith("<"):
+            dc_base = Path(ms.path).parent
+        else:
+            dc_base = None
+        dc_report = audit_data_claims(
+            dc_rows,
+            base_dir=dc_base,
+            manuscript=ms,
+            target_name=str(data_claims_path or "<inline_data_claims.csv>"),
+            disabled_rules=cfg.disabled_rules,
+        )
+        findings.extend(dc_report.findings)
+        executed_rules.extend(dc_report.executed_rules)
+        metrics["data_claims_total"] = len(dc_rows)
+        metrics["data_claims_passed"] = dc_report.metrics.get("checks_passed", 0)
+        metrics["data_claims_failed"] = dc_report.metrics.get("checks_failed", 0)
+        metrics["data_claims_abstained"] = dc_report.metrics.get("checks_abstained", 0)
+
     if (reading_notes_path or reading_notes_text) and "CIT-005" not in disabled:
         cards = (
             load_reading_cards(reading_notes_path)
@@ -1447,6 +1480,12 @@ EXTRA_RULES_CATALOG: list[tuple[str, str, str, str]] = [
     ("CIT-001", "Citations & Cross-References", "P0", "Dangling citation key in manuscript missing from .bib file."),
     ("CIT-002", "Citations & Cross-References", "P2", "Uncited (orphan) BibTeX entry never referenced in manuscript."),
     ("CIT-005", "Reading-to-Writing Alignment", "P1", "Citation strength inflation: L1 claim in manuscript citing L4/L5 or Layer-1 reading notes."),
+    ("DAT-001", "Quantitative Source Verification", "P0", "Invalid/duplicate claim_id, unsupported op, or missing/out-of-workspace source_file in data_claims.csv (opt-in)."),
+    ("DAT-002", "Quantitative Source Verification", "P0", "Source computation, filter syntax, rounding_mode, or regex error in data_claims.csv (opt-in)."),
+    ("DAT-003", "Quantitative Source Verification", "P0", "Incompatible physical/statistical unit between source table and reported claim, including pp vs % (opt-in)."),
+    ("DAT-004", "Quantitative Source Verification", "P0", "Reported quantitative value (n/N, %, mean +/- SD, median [Q1, Q3], range, or scalar) mismatches source data beyond declared rounding (opt-in)."),
+    ("DAT-005", "Quantitative Source Verification", "P1", "Conservative abstention: bound manuscript anchor missing or span contains multiple ambiguous candidates (opt-in)."),
+    ("DAT-006", "Quantitative Source Verification", "P1", "Data claim row has neither reported_value nor any active manuscript tag/anchor so nothing was verified (opt-in)."),
     ("EVD-001", "Evidence Provenance", "P0", "Missing or duplicate claim_id in provenance ledger."),
     ("EVD-002", "Evidence Provenance", "P0", "Invalid evidence_tier, reading_depth, or verification_status."),
     ("EVD-003", "Evidence Provenance", "P0", "UNVERIFIED_DESIGN claim improperly marked VERIFIED."),

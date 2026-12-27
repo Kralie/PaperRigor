@@ -2,11 +2,26 @@
 
 from __future__ import annotations
 
-__version__ = "0.6.0"
+__version__ = "0.7.1"
 
 from .bibtex import audit_bibtex, format_and_fix_bibtex, parse_bibtex_file, parse_bibtex_text
 from .checklist import render_checklist_csv, render_checklist_markdown
 from .config import CustomRuleConfig, PaperRigorConfig, load_config
+from .data_claims import (
+    DATA_CLAIMS_HEADERS,
+    VALID_DATA_OPS,
+    VALID_ROUNDING_MODES,
+    DataClaimRow,
+    audit_data_claims,
+    check_rounding_match,
+    compute_from_source,
+    convert_unit,
+    load_data_claims,
+    parse_data_claims_text,
+    render_starter_data_claims_csv,
+    scaffold_data_claims_from_source,
+    write_starter_data_claims,
+)
 from .evidence import (
     audit_evidence_ledger,
     load_evidence_ledger,
@@ -74,6 +89,8 @@ __all__ = [
     "CaptionItem",
     "CitationOccurrence",
     "CustomRuleConfig",
+    "DATA_CLAIMS_HEADERS",
+    "DataClaimRow",
     "EPISTEMIC_LABELS",
     "EPISTEMIC_RANK",
     "EPISTEMIC_SCALE",
@@ -93,13 +110,19 @@ __all__ = [
     "SentenceDecode",
     "Severity",
     "SourceLine",
+    "VALID_DATA_OPS",
+    "VALID_ROUNDING_MODES",
     "audit_bibtex",
     "audit_citation_epistemic_alignment",
+    "audit_data_claims",
     "audit_evidence_ledger",
     "audit_manuscript",
     "audit_reading_text",
     "audit_rebuttal",
+    "check_rounding_match",
     "classify_epistemic_level",
+    "compute_from_source",
+    "convert_unit",
     "decode_academic_text",
     "export_cards_to_ledger_csv",
     "format_and_fix_bibtex",
@@ -107,10 +130,12 @@ __all__ = [
     "handle_mcp_request",
     "init_workspace",
     "load_config",
+    "load_data_claims",
     "load_evidence_ledger",
     "load_reading_cards",
     "parse_bibtex_file",
     "parse_bibtex_text",
+    "parse_data_claims_text",
     "parse_evidence_ledger_text",
     "parse_latex_file",
     "parse_latex_text",
@@ -128,10 +153,13 @@ __all__ = [
     "render_reading_note_template",
     "render_report",
     "render_sarif",
+    "render_starter_data_claims_csv",
     "render_text",
     "run_stdio_server",
     "run_terminology_audit",
     "run_terminology_audit_text",
+    "scaffold_data_claims_from_source",
     "scaffold_response_letter",
+    "write_starter_data_claims",
     "write_starter_ledger",
 ]

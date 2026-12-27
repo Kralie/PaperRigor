@@ -39,6 +39,7 @@ class PaperRigorConfig:
     custom_rules: list[CustomRuleConfig] = field(default_factory=list)
     terminology_file: str = ""
     evidence_ledger_file: str = ""
+    data_claims_file: str = ""
     bib_file: str = ""
     reading_notes_path: str = ""
 
@@ -491,6 +492,7 @@ def load_config(path: str | Path | None) -> PaperRigorConfig:
         custom_rules=custom_rules,
         terminology_file=str(root.get("terminology_file", "")),
         evidence_ledger_file=str(root.get("evidence_ledger_file", "")),
+        data_claims_file=str(root.get("data_claims_file", "")),
         bib_file=str(root.get("bib_file", "")),
         reading_notes_path=str(root.get("reading_notes_path", "")),
     )

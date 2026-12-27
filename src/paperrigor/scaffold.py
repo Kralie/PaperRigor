@@ -20,6 +20,7 @@ ignored_acronyms = ["RMS", "SNR"]
 protected_bib_terms = ["SiO2", "MEMS"]
 terminology_file = "terminology.csv"
 evidence_ledger_file = "evidence_ledger.csv"
+# data_claims_file = "data_claims.csv"  # Opt-in: machine-verify bound prose numbers against CSV/TSV/JSON (DAT-001..006)
 bib_file = "references.bib"
 reading_notes_path = "notes/literature"
 
@@ -109,8 +110,9 @@ STARTER_AGENTS_MD = """# Research Writing & Verification Rules (PaperRigor)
 
 1. **Deterministic Verification Before Finishing**: After editing any `.tex` or `.md` manuscript file, run PaperRigor (`audit_manuscript` via MCP or `paperrigor check` via CLI) and resolve every `P0` blocking finding.
 2. **Epistemic Continuity (Read -> Write)**: When reading papers or Zotero/Obsidian highlights, classify epistemic strength (`L1`–`L5`) via `decode_academic_text` / `paperrigor read decode` and record scope caveats in `notes/literature/<citekey>.md`. Do not inflate `L4`/`L5` hedged literature findings into `L1` assertions (`CIT-005`).
-3. **Zero Fabricated Citations or Metrics**: Never invent DOIs, sample sizes, or experimental results. Before submitting or citing new external entries, verify DOIs via `verify_bibtex_online` or `paperrigor bib references.bib --verify-online` (explicit opt-in; transmits only public DOIs, never manuscript text).
-4. **Peer-Review Rebuttal Discipline**: Use `rebuttal_studio` or `paperrigor rebuttal check` to guarantee 100% reviewer comment coverage, zero unresolved placeholders, neutral scholarly tone, and valid revised manuscript line bounds.
+3. **Opt-In Quantitative Claim-vs-Source Verification**: Whenever the project maintains a `data_claims.csv` manifest (or you want to verify key `n=`, `%`, `mean +/- SD`, or range numbers against local CSV/TSV/JSON tables), run `audit_data_claims` / `paperrigor data check` (or bind lines with `% pr:claim=ID` / `<!-- pr:claim=ID -->`). Never guess or force-match unbound numbers.
+4. **Zero Fabricated Citations or Metrics**: Never invent DOIs, sample sizes, or experimental results. Before submitting or citing new external entries, verify DOIs via `verify_bibtex_online` or `paperrigor bib references.bib --verify-online` (explicit opt-in; transmits only public DOIs, never manuscript text).
+5. **Peer-Review Rebuttal Discipline**: Use `rebuttal_studio` or `paperrigor rebuttal check` to guarantee 100% reviewer comment coverage, zero unresolved placeholders, neutral scholarly tone, and valid revised manuscript line bounds.
 """
 
 STARTER_CLAUDE_MD = """# PaperRigor Instructions for Claude Code
@@ -124,35 +126,38 @@ See `AGENTS.md` and `.claude/skills/paperrigor/SKILL.md` for full verification r
 
 STARTER_AGENT_SKILL_MD = """---
 name: paperrigor
-description: Deterministic local-first scientific reading-to-writing verification workbench (epistemic decoding, Zotero/Obsidian note import, reading/phrasebank lookup, LaTeX/Markdown rigor audit, terminology check, BibTeX hygiene & opt-in Crossref/OpenAlex DOI check, claim-evidence ledger, pre-submission checklist, and peer-review rebuttal auditing) via CLI or stdio MCP.
+description: Deterministic local-first scientific reading-to-writing verification workbench (epistemic decoding, Zotero/Obsidian note import, reading/phrasebank lookup, LaTeX/Markdown rigor audit, terminology check, BibTeX hygiene & opt-in Crossref/OpenAlex DOI check, claim-evidence ledger, opt-in quantitative data-claim verification against CSV/TSV/JSON tables, pre-submission checklist, and peer-review rebuttal auditing) via CLI or stdio MCP.
 ---
 
 # PaperRigor Agent Skill
 
-Use PaperRigor as the deterministic verification backbone when helping a researcher read papers, manage citations, draft or polish a LaTeX/Markdown manuscript, or respond to peer reviewers.
+Use PaperRigor as the deterministic verification backbone when helping a researcher read papers, manage citations, verify quantitative claims against source tables, draft or polish a LaTeX/Markdown manuscript, or respond to peer reviewers.
 
-## Direct Agent-Callable MCP Tools (16 Tools — Full CLI Parity)
+## Direct Agent-Callable MCP Tools (18 Tools — Full CLI Parity)
 - **Reading & Knowledge**: `decode_academic_text`, `scaffold_reading_note`, `import_reading_notes`, `query_reading_bank`, `query_phrasebank`
-- **Manuscript & Terminology**: `audit_manuscript` (auto-discovers `paperrigor.toml` and companion files), `audit_terminology`
+- **Manuscript & Terminology**: `audit_manuscript` (auto-discovers `paperrigor.toml` and companion files, including optional `data_claims.csv`), `audit_terminology`
 - **Bibliography**: `audit_bibtex` (local hygiene + safe `--fix`), `verify_bibtex_online` (**ONLY** tool with `openWorldHint: true`; explicit opt-in Crossref/OpenAlex DOI & retraction check)
 - **Evidence Provenance**: `init_evidence_ledger`, `audit_evidence_ledger`
+- **Quantitative Source Verification (Opt-In)**: `scaffold_data_claims` (inspect CSV/TSV/JSON or emit starter `data_claims.csv`), `audit_data_claims` (verify bound `n`/`N`/`nunique`, `%`, `mean +/- SD`, `median [Q1, Q3]`, ranges, SI units, rounding `DAT-001..006`)
 - **Rebuttal & Checklist**: `rebuttal_studio` (`scaffold` | `check`), `generate_checklist` (`markdown` | `csv`)
 - **Discovery & Setup**: `list_rules_and_profiles` (all rules, profiles & canonical CSV schemas), `init_workspace`, `get_agent_config`
 
 ## Canonical Companion CSV Schemas
 - `evidence_ledger.csv`: `claim_id,section,claim_summary,evidence_tier,source_ref,reading_depth,condition_scope,verification_status,notes`
+- `data_claims.csv` (opt-in): `claim_id,source_file,op,column,filter,denominator_filter,source_unit,reported_value,reported_unit,rounding_mode,manuscript_anchor,manuscript_pattern,notes`
 - `terminology.csv`: `preferred_term,forbidden_aliases,note` (`forbidden_variants` also accepted as alias)
 
 ## Preferred Tool Sequence (MCP or CLI)
 1. **Inspect Rules/Schemas**: `list_rules_and_profiles` / `paperrigor rules` & `paperrigor profiles`.
 2. **Read -> Evidence**: `decode_academic_text` -> `scaffold_reading_note` -> `import_reading_notes` (`paperrigor read decode|note|import --to-ledger evidence_ledger.csv --append`).
-3. **Write -> Audit**: `audit_manuscript` / `paperrigor check manuscript.tex` (auto-discovers `paperrigor.toml`).
-4. **BibTeX Hygiene**: `audit_bibtex` (`fix=true`) / `paperrigor bib references.bib --fix`, plus explicit opt-in `verify_bibtex_online` / `paperrigor bib references.bib --verify-online`.
-5. **Revise -> Rebuttal**: `rebuttal_studio(action="scaffold"|"check")` / `paperrigor rebuttal check`, followed by `generate_checklist`.
+3. **Data -> Quantitative Claims (Opt-In)**: `scaffold_data_claims` -> bind manuscript lines with `% pr:claim=ID` (LaTeX) or `<!-- pr:claim=ID -->` (Markdown) or unique `manuscript_anchor` -> `audit_data_claims` (`paperrigor data check data_claims.csv --manuscript paper.md`).
+4. **Write -> Audit**: `audit_manuscript` / `paperrigor check manuscript.tex` (auto-discovers `paperrigor.toml`).
+5. **BibTeX Hygiene**: `audit_bibtex` (`fix=true`) / `paperrigor bib references.bib --fix`, plus explicit opt-in `verify_bibtex_online` / `paperrigor bib references.bib --verify-online`.
+6. **Revise -> Rebuttal**: `rebuttal_studio(action="scaffold"|"check")` / `paperrigor rebuttal check`, followed by `generate_checklist`.
 
 ## Privacy & Network Boundary
-- 15 of 16 MCP tools (`openWorldHint: false`) and all default CLI commands run 100% locally with zero outbound HTTP calls.
-- Only `verify_bibtex_online` (`openWorldHint: true`) / `--verify-online` contacts public registries (`api.crossref.org`, `api.openalex.org`), transmitting ONLY public DOIs and never unpublished manuscript prose.
+- 17 of 18 MCP tools (`openWorldHint: false`) and all default CLI commands run 100% locally with zero outbound HTTP calls.
+- Only `verify_bibtex_online` (`openWorldHint: true`) / `--verify-online` contacts public registries (`api.crossref.org`, `api.openalex.org`), transmitting ONLY public DOIs and never unpublished manuscript prose or local data tables.
 """
 
 
