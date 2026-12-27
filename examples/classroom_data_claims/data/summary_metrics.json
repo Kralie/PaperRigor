@@ -1,0 +1,8 @@
+{
+  "experiment": {
+    "total_valid_samples": 8,
+    "mean_response_s": 0.0124,
+    "ambient_temp_c": 25.0,
+    "pass_ratio": 0.875
+  }
+}
