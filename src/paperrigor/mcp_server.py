@@ -23,6 +23,17 @@ from . import __version__
 from .bibtex import audit_bibtex, format_and_fix_bibtex, parse_bibtex_file, parse_bibtex_text
 from .checklist import render_checklist_csv, render_checklist_markdown
 from .config import PaperRigorConfig, load_config
+from .data_claims import (
+    DATA_CLAIMS_HEADERS,
+    VALID_DATA_OPS,
+    VALID_ROUNDING_MODES,
+    audit_data_claims,
+    load_data_claims,
+    parse_data_claims_text,
+    render_starter_data_claims_csv,
+    scaffold_data_claims_from_source,
+    write_starter_data_claims,
+)
 from .evidence import (
     LEDGER_HEADERS,
     VALID_READING_DEPTHS,
@@ -72,6 +83,19 @@ CANONICAL_SCHEMAS: dict[str, Any] = {
             "DOI or dataset accession",
         ],
     },
+    "data_claims_csv": {
+        "headers": list(DATA_CLAIMS_HEADERS),
+        "required_columns": ["claim_id", "source_file", "op"],
+        "valid_ops": sorted(VALID_DATA_OPS),
+        "valid_rounding_modes": sorted(VALID_ROUNDING_MODES) + ["abs:<tol>", "rel:<tol>"],
+        "binding_conventions": [
+            "Inline comment tags: '% pr:claim=ID' (LaTeX) or '<!-- pr:claim=ID -->' (Markdown); comma-separated multi-tags and repeated occurrences (Abstract + Results) supported.",
+            "Optional unique clause-level 'manuscript_anchor' and/or 'manuscript_pattern' (regex capturing scalar group 1, or for composite ops mean_sd/range/median_iqr: positional/named groups or a span containing the full composite expression).",
+            "For op='pct', numerator 'filter' is evaluated strictly within the subset matched by 'denominator_filter' (denominator_filter AND filter).",
+            "Optional 'reported_value' checks the manifest directly even without a manuscript.",
+            "Strictly opt-in: unbound prose numbers are never force-matched; ambiguous spans abstain via DAT-005.",
+        ],
+    },
     "terminology_csv": {
         "headers": ["preferred_term", "forbidden_aliases", "note"],
         "accepted_alias_columns": ["forbidden_aliases", "forbidden_variants", "aliases"],
@@ -103,8 +127,9 @@ MCP_TOOLS: list[dict[str, Any]] = [
         "description": (
             "Audit a LaTeX (.tex) or Markdown (.md) academic manuscript (by file path or inline text) "
             "against journal/thesis profiles, BibTeX keys, Claim-Evidence Provenance Ledger, "
-            "terminology CSV, and reading-note epistemic alignment (CIT-005). Auto-discovers "
-            "paperrigor.toml and relative companion files unless no_config=true. Runs 100% locally."
+            "optional quantitative data_claims.csv (DAT-001..006), terminology CSV, and reading-note "
+            "epistemic alignment (CIT-005). Auto-discovers paperrigor.toml and relative companion files "
+            "unless no_config=true. Runs 100% locally."
         ),
         "annotations": _annotations(read_only=True, open_world=False),
         "inputSchema": {
@@ -118,6 +143,9 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "bib_text": {"type": "string", "description": "Optional inline BibTeX text (used if bib_path is omitted)."},
                 "ledger_path": {"type": "string", "description": "Optional path to canonical evidence_ledger.csv."},
                 "ledger_text": {"type": "string", "description": "Optional inline canonical evidence_ledger.csv text."},
+                "data_claims_path": {"type": "string", "description": "Optional opt-in path to data_claims.csv for DAT-001..006 quantitative source verification."},
+                "data_claims_text": {"type": "string", "description": "Optional inline data_claims.csv text."},
+                "data_base_dir": {"type": "string", "description": "Optional workspace base directory for resolving relative source_file paths when data_claims_text is passed inline."},
                 "terminology_path": {"type": "string", "description": "Optional path to terminology.csv."},
                 "terminology_text": {"type": "string", "description": "Optional inline terminology CSV text."},
                 "reading_notes_path": {"type": "string", "description": "Optional path to reading notes (.md file or directory) for CIT-005."},
@@ -316,6 +344,57 @@ MCP_TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "audit_data_claims",
+        "title": "Audit Quantitative Claims Against Source Tables (Opt-In)",
+        "description": (
+            "Opt-in, deterministic quantitative claim-vs-source verifier (DAT-001..006). Recomputes "
+            "sample sizes (n/N/nunique), percentages & fractions, mean +/- SD, median [Q1, Q3], ranges, "
+            "sums, and exact JSON/CSV cells from workspace-confined CSV/TSV/JSON tables and checks "
+            "explicitly bound manuscript spans ('% pr:claim=ID', '<!-- pr:claim=ID -->', or unique "
+            "manuscript_anchor) and/or manifest reported_value using exact Decimal rounding and SI/pp unit checks. "
+            "Never force-matches unbound numbers; abstains conservatively (DAT-005) on ambiguity. Runs 100% locally."
+        ),
+        "annotations": _annotations(read_only=True, open_world=False),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "data_claims_path": {"type": "string", "description": "Path to data_claims.csv manifest."},
+                "data_claims_text": {"type": "string", "description": "Inline data_claims.csv content (if data_claims_path omitted)."},
+                "manuscript_path": {"type": "string", "description": "Optional .tex or .md manuscript file to verify bound prose spans."},
+                "manuscript_text": {"type": "string", "description": "Optional inline manuscript text."},
+                "format": {"type": "string", "enum": ["latex", "markdown"], "default": "markdown", "description": "Format hint when passing inline manuscript_text."},
+                "base_dir": {"type": "string", "description": "Workspace root for resolving relative source_file paths (defaults to data_claims_path parent or manuscript_path parent)."},
+                "config_path": {"type": "string", "description": "Optional paperrigor.toml path (for disabled_rules)."},
+                "no_config": {"type": "boolean", "default": False},
+                "output_format": {"type": "string", "enum": ["json", "text", "markdown", "html", "sarif"], "default": "json"},
+            },
+            "anyOf": [{"required": ["data_claims_path"]}, {"required": ["data_claims_text"]}],
+        },
+    },
+    {
+        "name": "scaffold_data_claims",
+        "title": "Scaffold Quantitative Data Claims Manifest (Opt-In)",
+        "description": (
+            "Inspect a local CSV, TSV, or JSON data table and generate a ready-to-bind data_claims.csv "
+            "manifest (count, mean_sd, range, or JSON cell entries), or emit a canonical starter/empty "
+            "template when source_path is omitted. Optionally writes to output_path (refusing overwrite "
+            "unless overwrite=true). Runs 100% locally."
+        ),
+        "annotations": _annotations(read_only=False, destructive=False, idempotent=True, open_world=False),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source_path": {"type": "string", "description": "Optional path to a local CSV, TSV, or JSON table to inspect and scaffold rows from."},
+                "source_rel": {"type": "string", "default": "", "description": "Relative source_file path to record in data_claims.csv (defaults to basename or relative to output_path)."},
+                "row_filter": {"type": "string", "default": "", "description": "Optional filter expression (e.g., 'status==valid') applied when scaffolding summary rows."},
+                "prefix": {"type": "string", "default": "DAT", "description": "Claim ID prefix (default: DAT)."},
+                "empty": {"type": "boolean", "default": False, "description": "When source_path is omitted, emit only the 13-column header without starter rows."},
+                "output_path": {"type": "string", "description": "Optional path to write data_claims.csv."},
+                "overwrite": {"type": "boolean", "default": False, "description": "Allow overwriting an existing output_path."},
+            },
+        },
+    },
+    {
         "name": "audit_terminology",
         "title": "Audit Manuscript Terminology Consistency",
         "description": (
@@ -366,8 +445,8 @@ MCP_TOOLS: list[dict[str, Any]] = [
         "title": "Generate Profile-Aware Pre-Submission Checklist",
         "description": (
             "Generate an execution-aware pre-submission checklist (Markdown or CSV, EN or ZH) for a "
-            "journal/thesis profile, optionally populated from manuscript, BibTeX, ledger, terminology, "
-            "reading notes, and rebuttal files (with paperrigor.toml auto-discovery). Runs 100% locally."
+            "journal/thesis profile, optionally populated from manuscript, BibTeX, ledger, data_claims, "
+            "terminology, reading notes, and rebuttal files (with paperrigor.toml auto-discovery). Runs 100% locally."
         ),
         "annotations": _annotations(read_only=True, open_world=False),
         "inputSchema": {
@@ -381,6 +460,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "manuscript_format": {"type": "string", "enum": ["latex", "markdown"], "default": "markdown"},
                 "bib_path": {"type": "string"},
                 "ledger_path": {"type": "string"},
+                "data_claims_path": {"type": "string"},
                 "terminology_path": {"type": "string"},
                 "reading_notes_path": {"type": "string"},
                 "rebuttal_path": {"type": "string"},
@@ -395,14 +475,14 @@ MCP_TOOLS: list[dict[str, Any]] = [
         "title": "List All Audit Rules, Journal Profiles & CSV Schemas",
         "description": (
             "List all built-in PaperRigor audit rules (manuscript, terminology, BibTeX, online, "
-            "evidence ledger, reading boundary, rebuttal), all 7 journal/thesis profiles, and "
-            "canonical CSV schemas for evidence_ledger.csv and terminology.csv. Runs 100% locally."
+            "evidence ledger, quantitative data claims, reading boundary, rebuttal), all 7 journal/thesis profiles, and "
+            "canonical CSV schemas for evidence_ledger.csv, data_claims.csv, and terminology.csv. Runs 100% locally."
         ),
         "annotations": _annotations(read_only=True, open_world=False),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "category": {"type": "string", "description": "Optional category or rule-ID prefix filter (e.g., 'BIB', 'RDG', 'Rebuttal')."},
+                "category": {"type": "string", "description": "Optional category or rule-ID prefix filter (e.g., 'BIB', 'DAT', 'RDG', 'Rebuttal')."},
                 "include_profiles": {"type": "boolean", "default": True},
                 "include_schemas": {"type": "boolean", "default": True},
             },
@@ -457,7 +537,7 @@ MCP_RESOURCES: list[dict[str, Any]] = [
     {
         "uri": "paperrigor://rules",
         "name": "Complete Audit Rule Catalog",
-        "description": "Full catalog of PaperRigor manuscript, terminology, reading, citation, BibTeX, online, ledger, and rebuttal rules.",
+        "description": "Full catalog of PaperRigor manuscript, terminology, reading, citation, BibTeX, online, ledger, quantitative data-claims, and rebuttal rules.",
         "mimeType": "application/json",
     },
     {
@@ -481,7 +561,7 @@ MCP_RESOURCES: list[dict[str, Any]] = [
     {
         "uri": "paperrigor://schemas",
         "name": "Canonical Companion CSV Schemas",
-        "description": "Required headers and valid enum values for evidence_ledger.csv and terminology.csv.",
+        "description": "Required headers and valid enum values for evidence_ledger.csv, data_claims.csv, and terminology.csv.",
         "mimeType": "application/json",
     },
 ]
@@ -498,10 +578,18 @@ MCP_PROMPTS: list[dict[str, Any]] = [
     },
     {
         "name": "audit_and_fix_manuscript",
-        "description": "Run PaperRigor manuscript + BibTeX + reading-note audits and fix P0/P1 findings iteratively.",
+        "description": "Run PaperRigor manuscript + BibTeX + reading-note + optional quantitative data-claim audits and fix P0/P1 findings iteratively.",
         "arguments": [
             {"name": "manuscript_path", "description": "Path to .tex or .md manuscript", "required": True},
             {"name": "profile", "description": "Target journal/thesis profile", "required": False},
+        ],
+    },
+    {
+        "name": "verify_quantitative_claims",
+        "description": "Scaffold or audit an opt-in data_claims.csv manifest against local CSV/TSV/JSON tables and explicitly bound manuscript lines.",
+        "arguments": [
+            {"name": "data_claims_path", "description": "Path to data_claims.csv", "required": True},
+            {"name": "manuscript_path", "description": "Optional path to .tex or .md manuscript", "required": False},
         ],
     },
     {
@@ -712,6 +800,24 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 else:
                     companion_warnings.append(f"Configured reading_notes_path '{cfg.reading_notes_path}' not found; skipped.")
 
+            dc_path: str | None = None
+            dc_text: str | None = None
+            if args.get("data_claims_path"):
+                dc_path = str(args["data_claims_path"])
+                companions_resolved["data_claims"] = dc_path
+            elif args.get("data_claims_text"):
+                dc_text = str(args["data_claims_text"])
+                companions_resolved["data_claims"] = "<inline>"
+            elif cfg.data_claims_file:
+                rdc = _resolve_rel(cfg.data_claims_file, cfg_path, base_dir)
+                if rdc is not None:
+                    dc_path = str(rdc)
+                    companions_resolved["data_claims"] = dc_path
+                else:
+                    companion_warnings.append(f"Configured data_claims_file '{cfg.data_claims_file}' not found; skipped.")
+
+            dc_base = args.get("data_base_dir") or (str(Path(dc_path).parent) if dc_path else (str(base_dir) if base_dir else None))
+
             profile_name = args.get("profile") or cfg.profile or "general"
             report = audit_manuscript(
                 ms,
@@ -724,6 +830,9 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 terminology_text=term_text,
                 ledger_text=ledger_text,
                 reading_notes_text=notes_text,
+                data_claims_path=dc_path,
+                data_claims_text=dc_text,
+                data_claims_base_dir=dc_base,
             )
             payload = report.to_dict()
             payload["config_used"] = str(cfg_path) if cfg_path else None
@@ -1002,6 +1111,93 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 }
             )
 
+        if name == "audit_data_claims":
+            dc_path = args.get("data_claims_path")
+            dc_text = args.get("data_claims_text")
+            if not dc_path and not dc_text:
+                return _tool_err("Provide either 'data_claims_path' or 'data_claims_text'.")
+
+            ms = None
+            mpath = args.get("manuscript_path")
+            mtext = args.get("manuscript_text")
+            if mpath:
+                ms = parse_manuscript(mpath)
+            elif mtext:
+                mfmt = str(args.get("format", "markdown"))
+                ms = parse_latex_text(str(mtext), "<inline.tex>") if mfmt == "latex" else parse_markdown_text(str(mtext), "<inline.md>")
+
+            if args.get("base_dir"):
+                base_dir: Path | None = Path(str(args["base_dir"]))
+            elif dc_path:
+                base_dir = Path(str(dc_path)).parent
+            elif mpath:
+                base_dir = Path(str(mpath)).parent
+            else:
+                base_dir = None
+
+            cfg, cfg_path = _discover_config_for_mcp(
+                args.get("config_path"),
+                base_dir,
+                bool(args.get("no_config", False)),
+            )
+            rows = load_data_claims(dc_path) if dc_path else parse_data_claims_text(str(dc_text))
+            report = audit_data_claims(
+                rows,
+                base_dir=base_dir,
+                manuscript=ms,
+                target_name=str(dc_path or "<inline_data_claims.csv>"),
+                disabled_rules=cfg.disabled_rules,
+            )
+            out_dc = report.to_dict()
+            out_dc["config_used"] = str(cfg_path) if cfg_path else None
+            out_dc["schema"] = CANONICAL_SCHEMAS["data_claims_csv"]
+            out_fmt = str(args.get("output_format") or "json").lower()
+            if out_fmt != "json":
+                out_dc["rendered_report"] = render_report(report, out_fmt)
+            return _tool_ok(out_dc)
+
+        if name == "scaffold_data_claims":
+            src_path = args.get("source_path")
+            out_path = args.get("output_path")
+            is_empty = bool(args.get("empty", False))
+            rows_generated: list[dict[str, str]] = []
+            if src_path:
+                sp = Path(str(src_path))
+                source_rel = str(args.get("source_rel") or "").strip()
+                if not source_rel and out_path:
+                    try:
+                        source_rel = str(sp.resolve().relative_to(Path(str(out_path)).resolve().parent)).replace("\\", "/")
+                    except ValueError:
+                        source_rel = sp.name
+                csv_text, rows_generated = scaffold_data_claims_from_source(
+                    sp,
+                    source_rel=source_rel,
+                    row_filter=str(args.get("row_filter") or ""),
+                    prefix=str(args.get("prefix") or "DAT"),
+                )
+            else:
+                csv_text = render_starter_data_claims_csv(empty=is_empty)
+
+            written: str | None = None
+            if out_path:
+                dest = Path(str(out_path))
+                if dest.exists() and not bool(args.get("overwrite", False)):
+                    return _tool_err(
+                        f"Refusing to overwrite existing file '{dest}'. Pass overwrite=true to replace it."
+                    )
+                _atomic_write_text(dest, csv_text)
+                written = str(dest)
+
+            return _tool_ok(
+                {
+                    "written_path": written,
+                    "source_path": str(src_path) if src_path else None,
+                    "row_count": len(rows_generated) if src_path else (0 if is_empty else 2),
+                    "schema": CANONICAL_SCHEMAS["data_claims_csv"],
+                    "csv_text": csv_text,
+                }
+            )
+
         if name == "audit_terminology":
             mpath = args.get("manuscript_path")
             mtext = args.get("manuscript_text")
@@ -1054,7 +1250,7 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
             resp_raw = ""
             resp_name = "<inline_rebuttal.md>"
-            base_dir: Path | None = None
+            base_dir = None
             if args.get("response_path"):
                 resp_name = str(args["response_path"])
                 rp = Path(resp_name)
@@ -1125,6 +1321,11 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
                     if cfg.evidence_ledger_file and _resolve_rel(cfg.evidence_ledger_file, cfg_path, base_dir)
                     else None
                 )
+                dc_p = args.get("data_claims_path") or (
+                    str(_resolve_rel(cfg.data_claims_file, cfg_path, base_dir))
+                    if cfg.data_claims_file and _resolve_rel(cfg.data_claims_file, cfg_path, base_dir)
+                    else None
+                )
                 rn_p = args.get("reading_notes_path") or (
                     str(_resolve_rel(cfg.reading_notes_path, cfg_path, base_dir, allow_dir=True))
                     if cfg.reading_notes_path and _resolve_rel(cfg.reading_notes_path, cfg_path, base_dir, allow_dir=True)
@@ -1138,6 +1339,7 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
                     terminology_path=term_p,
                     ledger_path=led_p,
                     reading_notes_path=rn_p,
+                    data_claims_path=dc_p,
                 )
             if args.get("rebuttal_path"):
                 reb_raw = Path(str(args["rebuttal_path"])).read_text(encoding="utf-8-sig")
@@ -1244,8 +1446,17 @@ def _get_prompt(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         prof = arguments.get("profile", "general")
         msg = (
             f"Run `audit_manuscript` on `{mp}` with profile `{prof}` (auto-discovering `paperrigor.toml` "
-            f"and companion .bib, evidence_ledger.csv, terminology.csv, and reading_notes). Summarize "
-            f"P0/P1 findings and propose minimal, evidence-grounded edits without fabricating numbers or citations."
+            f"and companion .bib, evidence_ledger.csv, optional data_claims.csv, terminology.csv, and reading_notes). "
+            f"Summarize P0/P1 findings and propose minimal, evidence-grounded edits without fabricating numbers or citations."
+        )
+    elif name == "verify_quantitative_claims":
+        dc = arguments.get("data_claims_path", "data_claims.csv")
+        mp = arguments.get("manuscript_path", "")
+        msg = (
+            f"Run `audit_data_claims` with `data_claims_path='{dc}'`"
+            + (f" and `manuscript_path='{mp}'`" if mp else "")
+            + " to verify explicitly bound sample sizes, percentages, units, and summary statistics against local source tables "
+            "(DAT-001..006). Report any P0 mismatches with source values and never force-match unbound numbers."
         )
     elif name == "calibrate_citation_strength":
         mp = arguments.get("manuscript_path", "manuscript.tex")
@@ -1309,9 +1520,10 @@ def handle_mcp_request(msg: dict[str, Any]) -> dict[str, Any] | None:
                 },
                 "serverInfo": {"name": "paperrigor", "version": __version__},
                 "instructions": (
-                    "PaperRigor provides 16 deterministic local-first tools for academic reading decoding, "
+                    "PaperRigor provides 18 deterministic local-first tools for academic reading decoding, "
                     "3-layer reading notes, Zotero/Obsidian note-to-ledger import, reading/phrasebank lookup, "
-                    "manuscript & terminology auditing (with paperrigor.toml auto-discovery), BibTeX hygiene, "
+                    "manuscript & terminology auditing (with paperrigor.toml auto-discovery), opt-in quantitative "
+                    "claim-vs-source verification against CSV/TSV/JSON tables (DAT-001..006), BibTeX hygiene, "
                     "rebuttal scaffolding/checking, checklists, and workspace setup. "
                     "Only `verify_bibtex_online` (openWorldHint=true) contacts external registries (Crossref/OpenAlex, DOIs only)."
                 ),
@@ -1472,8 +1684,9 @@ def render_agent_config(client: str = "all", command: str = "paperrigor") -> str
             "## Project `AGENTS.md` / `CLAUDE.md` Guardrail Snippet\n\n"
             "```markdown\n"
             "## Academic Writing & Citation Rigor (PaperRigor)\n"
-            "- Call `list_rules_and_profiles` if you need exact rule IDs, profile caps, or canonical CSV headers (`evidence_ledger.csv`, `terminology.csv`).\n"
+            "- Call `list_rules_and_profiles` if you need exact rule IDs, profile caps, or canonical CSV headers (`evidence_ledger.csv`, `data_claims.csv`, `terminology.csv`).\n"
             "- Before finalizing any LaTeX/Markdown manuscript edit, run `audit_manuscript` (MCP) or `paperrigor check` (CLI) and resolve all P0 findings.\n"
+            "- When verifying key reported numbers (n, %, mean +/- SD, ranges, units) against local CSV/TSV/JSON tables, use opt-in `scaffold_data_claims` + `audit_data_claims` (`DAT-001..006`) with explicit `% pr:claim=ID` / `<!-- pr:claim=ID -->` bindings.\n"
             "- Never fabricate DOIs, citations, or experimental values. When adding external citations, verify DOIs via `verify_bibtex_online` (explicit opt-in; sends only DOIs, never manuscript prose).\n"
             "- When reading papers or Zotero highlights, decode epistemic strength (L1-L5) with `decode_academic_text` and preserve scope caveats via `import_reading_notes` so manuscript citations do not trigger `CIT-005` epistemic inflation.\n"
             "- Before finishing a peer-review revision, verify 100% comment coverage and revised line bounds with `rebuttal_studio(action='check')`.\n"

@@ -15,6 +15,12 @@ from . import __version__
 from .bibtex import audit_bibtex, format_and_fix_bibtex, parse_bibtex_file, parse_bibtex_text
 from .checklist import render_checklist_csv, render_checklist_markdown
 from .config import PaperRigorConfig, load_config, normalize_fail_on
+from .data_claims import (
+    audit_data_claims,
+    load_data_claims,
+    scaffold_data_claims_from_source,
+    write_starter_data_claims,
+)
 from .evidence import audit_evidence_ledger, load_evidence_ledger, write_starter_ledger
 from .mcp_server import render_agent_config, run_stdio_server
 from .models import AuditReport
@@ -143,7 +149,7 @@ def _resolve_optional_companion_files(
     cfg: PaperRigorConfig,
     cfg_path: Path | None,
     fallback_dir: Path,
-) -> tuple[list | None, str | None, str | None, str | None]:
+) -> tuple[list | None, str | None, str | None, str | None, str | None]:
     bib_entries = None
     if getattr(args, "bib", None):
         bib_entries = parse_bibtex_file(_require_file(args.bib, "BibTeX"))
@@ -196,7 +202,20 @@ def _resolve_optional_companion_files(
                 file=sys.stderr,
             )
 
-    return bib_entries, term_path, ledger_path, reading_notes_path
+    data_claims_path: str | None = None
+    if getattr(args, "data_claims", None):
+        data_claims_path = str(_require_file(args.data_claims, "Data claims"))
+    elif cfg.data_claims_file:
+        resolved_dc = _resolve_config_relative(cfg.data_claims_file, cfg_path, fallback_dir)
+        if resolved_dc is not None:
+            data_claims_path = str(resolved_dc)
+        else:
+            print(
+                f"Warning: configured data_claims_file '{cfg.data_claims_file}' was not found; skipping quantitative data claims check.",
+                file=sys.stderr,
+            )
+
+    return bib_entries, term_path, ledger_path, reading_notes_path, data_claims_path
 
 
 def _cmd_check(args: argparse.Namespace) -> int:
@@ -207,7 +226,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
     fail_on = normalize_fail_on(args.fail_on if args.fail_on is not None else cfg.fail_on)
 
     ms = parse_manuscript(ms_path)
-    bib_entries, term_path, ledger_path, reading_notes_path = _resolve_optional_companion_files(
+    bib_entries, term_path, ledger_path, reading_notes_path, data_claims_path = _resolve_optional_companion_files(
         args, cfg, cfg_path, ms_path.parent
     )
 
@@ -219,6 +238,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
         terminology_path=term_path,
         ledger_path=ledger_path,
         reading_notes_path=reading_notes_path,
+        data_claims_path=data_claims_path,
     )
     rendered = render_report(report, args.format)
     _emit_output(rendered, args.output)
@@ -520,6 +540,59 @@ def _cmd_rebuttal(args: argparse.Namespace) -> int:
     return 2
 
 
+def _cmd_data(args: argparse.Namespace) -> int:
+    action = getattr(args, "data_action", None)
+
+    if action == "init":
+        out = Path(args.output_path)
+        if out.exists() and out.is_dir():
+            raise ValueError(f"Output path is a directory, not a file: {out}")
+        is_empty = bool(getattr(args, "empty", False))
+        write_starter_data_claims(out, empty=is_empty)
+        kind = "header-only canonical" if is_empty else "starter"
+        print(f"Created {kind} quantitative data_claims manifest at {out}", file=sys.stderr)
+        return 0
+
+    if action == "scaffold":
+        src_path = _require_file(args.source, "Source data")
+        source_rel = args.source_rel or ""
+        if not source_rel and args.output:
+            try:
+                source_rel = str(src_path.resolve().relative_to(Path(args.output).resolve().parent)).replace("\\", "/")
+            except ValueError:
+                source_rel = src_path.name
+        csv_text, rows_out = scaffold_data_claims_from_source(
+            src_path,
+            source_rel=source_rel,
+            row_filter=args.filter or "",
+            prefix=args.prefix or "DAT",
+        )
+        _emit_output(csv_text, args.output)
+        print(f"Scaffolded {len(rows_out)} quantitative claim row(s) from {src_path}.", file=sys.stderr)
+        return 0
+
+    if action == "check":
+        dc_path = _require_file(args.data_claims, "Data claims")
+        cfg, _cfg_path = _auto_discover_config(args.config, dc_path.parent, args.no_config)
+        fail_on = normalize_fail_on(args.fail_on if args.fail_on is not None else cfg.fail_on)
+        rows = load_data_claims(dc_path)
+        ms = parse_manuscript(_require_file(args.manuscript, "Manuscript")) if args.manuscript else None
+        base_dir = Path(args.base_dir) if args.base_dir else dc_path.parent
+        report = audit_data_claims(
+            rows,
+            base_dir=base_dir,
+            manuscript=ms,
+            target_name=str(dc_path),
+            disabled_rules=cfg.disabled_rules,
+        )
+        rendered = render_report(report, args.format)
+        _emit_output(rendered, args.output)
+        return 1 if report.exceeds_threshold(fail_on) else 0
+
+    print("Error: choose `data check`, `data scaffold`, or `data init` (run `paperrigor data --help`).", file=sys.stderr)
+    return 2
+
+
 def _cmd_checklist(args: argparse.Namespace) -> int:
     base_dir = Path(args.manuscript).parent if args.manuscript else Path.cwd()
     cfg, cfg_path = _auto_discover_config(args.config, base_dir, args.no_config)
@@ -530,7 +603,7 @@ def _cmd_checklist(args: argparse.Namespace) -> int:
     if args.manuscript:
         ms_path = _require_file(args.manuscript, "Manuscript")
         ms = parse_manuscript(ms_path)
-        bib_entries, term_path, ledger_path, reading_notes_path = _resolve_optional_companion_files(
+        bib_entries, term_path, ledger_path, reading_notes_path, data_claims_path = _resolve_optional_companion_files(
             args, cfg, cfg_path, ms_path.parent
         )
         report = audit_manuscript(
@@ -541,6 +614,7 @@ def _cmd_checklist(args: argparse.Namespace) -> int:
             terminology_path=term_path,
             ledger_path=ledger_path,
             reading_notes_path=reading_notes_path,
+            data_claims_path=data_claims_path,
         )
 
     if args.rebuttal:
@@ -710,6 +784,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_check.add_argument("manuscript", help="Path to main .tex or .md manuscript file.")
     p_check.add_argument("--bib", help="Optional path to .bib bibliography file for cross-checking.")
     p_check.add_argument("--ledger", help="Optional path to Claim-Evidence Provenance Ledger CSV.")
+    p_check.add_argument(
+        "--data-claims",
+        help="Optional opt-in path to data_claims.csv for DAT-001..006 quantitative claim-vs-source verification.",
+    )
     p_check.add_argument("--terminology", help="Optional path to terminology.csv glossary.")
     p_check.add_argument(
         "--reading-notes",
@@ -830,6 +908,42 @@ def build_parser() -> argparse.ArgumentParser:
     p_ev.add_argument("--fail-on", choices=("P0", "P1", "P2", "none"), default=None)
     p_ev.set_defaults(func=_cmd_evidence)
 
+    # data (opt-in quantitative claim-vs-source verification)
+    p_data = sub.add_parser(
+        "data",
+        help="Opt-in quantitative claim-vs-source verification against local CSV/TSV/JSON tables (DAT-001..006).",
+    )
+    p_data.set_defaults(func=_cmd_data, data_action=None)
+    data_sub = p_data.add_subparsers(dest="data_action")
+
+    p_d_chk = data_sub.add_parser("check", help="Audit explicitly bound quantitative claims in data_claims.csv against local data tables and optional manuscript.")
+    p_d_chk.add_argument("data_claims", help="Path to data_claims.csv manifest.")
+    p_d_chk.add_argument("--manuscript", help="Optional .tex or .md manuscript file containing '%% pr:claim=ID' / '<!-- pr:claim=ID -->' tags or anchors.")
+    p_d_chk.add_argument("--base-dir", help="Workspace root for resolving relative source_file paths (default: data_claims.csv directory).")
+    p_d_chk.add_argument("--config", help="Path to paperrigor.toml or JSON config file.")
+    p_d_chk.add_argument("--no-config", action="store_true", help="Ignore auto-discovered paperrigor.toml.")
+    p_d_chk.add_argument(
+        "--format",
+        choices=("text", "markdown", "html", "json", "sarif"),
+        default="text",
+    )
+    p_d_chk.add_argument("-o", "--output", help="Write report to file instead of stdout.")
+    p_d_chk.add_argument("--fail-on", choices=("P0", "P1", "P2", "none"), default=None)
+    p_d_chk.set_defaults(func=_cmd_data)
+
+    p_d_scaf = data_sub.add_parser("scaffold", help="Inspect a CSV, TSV, or JSON data table and generate a ready-to-bind data_claims.csv.")
+    p_d_scaf.add_argument("source", help="Path to local CSV, TSV, or JSON source data file.")
+    p_d_scaf.add_argument("--source-rel", help="Relative source_file path to record in data_claims.csv.")
+    p_d_scaf.add_argument("--filter", help="Optional row filter expression (e.g., 'status==valid').")
+    p_d_scaf.add_argument("--prefix", default="DAT", help="Claim ID prefix (default: DAT).")
+    p_d_scaf.add_argument("-o", "--output", help="Write scaffolded data_claims.csv to file instead of stdout.")
+    p_d_scaf.set_defaults(func=_cmd_data)
+
+    p_d_init = data_sub.add_parser("init", help="Write a starter or header-only canonical data_claims.csv template.")
+    p_d_init.add_argument("output_path", help="Destination path for data_claims.csv.")
+    p_d_init.add_argument("--empty", action="store_true", help="Write only the 13-column canonical header without starter rows.")
+    p_d_init.set_defaults(func=_cmd_data)
+
     # rebuttal
     p_reb = sub.add_parser("rebuttal", help="Scaffold or audit point-by-point peer-review response letters.")
     p_reb.set_defaults(func=_cmd_rebuttal, rebuttal_action=None)
@@ -870,6 +984,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_chk.add_argument("--manuscript", help="Optional manuscript to auto-populate automated check statuses.")
     p_chk.add_argument("--bib", help="Optional .bib file (used with --manuscript).")
     p_chk.add_argument("--ledger", help="Optional evidence ledger CSV (used with --manuscript).")
+    p_chk.add_argument("--data-claims", help="Optional opt-in quantitative data_claims.csv (used with --manuscript).")
     p_chk.add_argument("--terminology", help="Optional terminology CSV (used with --manuscript).")
     p_chk.add_argument("--reading-notes", help="Optional reading notes file or directory (used with --manuscript).")
     p_chk.add_argument("--rebuttal", help="Optional rebuttal letter to auto-verify CK-15.")

@@ -1,0 +1,3 @@
+# Preserve the exact upstream license bytes across platforms.
+/LICENSE text eol=lf
+/LICENSE-DOCS text eol=lf

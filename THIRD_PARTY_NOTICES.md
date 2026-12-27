@@ -87,9 +87,16 @@ Rule documentation and built-in suggestions reference publicly published scienti
 - Robinson, M. D., et al. (2024). Ten simple rules for computational biologists collaborating with wet lab researchers. DOI: `10.5167/uzh-270499`.
 - Tomlinson, S., Clements, J. C., Cooke, S. J., Fuller, A., & O'Boyle, B. (2026). Tips and tricks for addressing and responding to peer reviews. *Conservation Physiology* 14(1):coag028, DOI: `10.1093/conphys/coag028` (PMID: `42112279`).
 - James, J., Xiao, C., Li, Y., Moosavi, N. S., & Lin, C. (2026). RIGOURATE: Quantifying Scientific Exaggeration with Evidence-Aligned Claim Evaluation. OpenAlex: https://openalex.org/W7120272011.
+- Brown, N. J. L., & Heathers, J. A. J. (2016). The GRIM Test: A Simple Technique Detects Numerous Anomalies in the Reporting of Results in Psychology. DOI: `10.7287/peerj.preprints.2064v1`.
+- Anaya, J. (2016). The GRIMMER test: A method for testing the validity of reported measures of variability. DOI: `10.7287/peerj.preprints.2400v1`.
+- Hardwicke, T. E., et al. (2019). Calibrating the scientific ecosystem through meta-research. DOI: `10.31222/osf.io/krb58`.
+- Nuijten, M. B., & Polanin, J. R. (2020). "statcheck": Automatically detect statistical reporting inconsistencies to increase reproducibility of meta-analyses. *Research Synthesis Methods*, DOI: `10.1002/jrsm.1408`.
+- Nuijten, M. B., & Wicherts, J. M. (2024). Implementing Statcheck During Peer Review Is Related to a Steep Decline in Statistical-Reporting Inconsistencies. DOI: `10.1177/25152459241258945`.
+- Shin, G., Xie, W., & Albanie, S. (2023). arXiVeri: Automatic table verification with GPT. DOI: `10.48550/arxiv.2306.07968`.
+- Venktesh, V., et al. (2024). QuanTemp: A real-world open-domain benchmark for fact-checking numerical claims. DOI: `10.48550/arxiv.2403.17169`.
 
 ---
 
 ## 7. Demo Corpora & Synthetic Educational Data
 
-All manuscripts, reading notes, BibTeX entries, CSV ledgers, calibration numbers, reviewer comments, and rebuttal letters under `examples/` (a fictional MEMS microfluidic thermal flow sensor paper and a fictional solid-state electrolyte thesis excerpt), as well as all 24 curated academic reading examples in `src/paperrigor/reading_bank.py` (`S01`–`S06`, `H01`–`H06`, `R01`–`R06`, `E01`–`E06`) and the bilingual phrasebank in `src/paperrigor/phrasebank.py`, are **100% synthetic and original**, created solely for noncommercial software demonstration, education, and testing. They contain no real unpublished experimental data, no personal identifying information, and no third-party copyrighted manuscripts.
+All manuscripts, reading notes, BibTeX entries, CSV ledgers, synthetic classroom CSV/TSV/JSON tables and `data_claims.csv` manifests, calibration numbers, reviewer comments, and rebuttal letters under `examples/` (a fictional MEMS microfluidic thermal flow sensor paper, a fictional solid-state electrolyte thesis excerpt, and a fictional classroom quantitative-verification benchmark), as well as all 24 curated academic reading examples in `src/paperrigor/reading_bank.py` (`S01`–`S06`, `H01`–`H06`, `R01`–`R06`, `E01`–`E06`) and the bilingual phrasebank in `src/paperrigor/phrasebank.py`, are **100% synthetic and original**, created solely for noncommercial software demonstration, education, and testing. They contain no real unpublished experimental data, no personal identifying information, and no third-party copyrighted manuscripts.

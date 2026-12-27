@@ -57,8 +57,8 @@ def test_verbatim_official_license_files_and_notice() -> None:
 
 def test_pyproject_noncommercial_pep639_metadata_and_maintainer() -> None:
     pyproject_txt = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert paperrigor.__version__ == "0.6.0"
-    assert AuditReport(target="x.tex").version == "0.6.0"
+    assert paperrigor.__version__ == "0.7.1"
+    assert AuditReport(target="x.tex").version == "0.7.1"
     assert "Kralie" in pyproject_txt
     assert "OSI Approved" not in pyproject_txt
     assert 'license = "PolyForm-Noncommercial-1.0.0 AND CC-BY-NC-SA-4.0"' in pyproject_txt
@@ -67,7 +67,7 @@ def test_pyproject_noncommercial_pep639_metadata_and_maintainer() -> None:
         data = tomllib.loads(pyproject_txt)
         project = data["project"]
         assert project["name"] == "paperrigor"
-        assert project["version"] == "0.6.0"
+        assert project["version"] == "0.7.1"
         assert project["dependencies"] == []
         assert project["license"] == "PolyForm-Noncommercial-1.0.0 AND CC-BY-NC-SA-4.0"
         assert set(project["license-files"]) >= {
@@ -88,7 +88,7 @@ def test_pyproject_noncommercial_pep639_metadata_and_maintainer() -> None:
 
 def test_citation_security_contributing_and_sarif_identity() -> None:
     cff = (REPO_ROOT / "CITATION.cff").read_text(encoding="utf-8")
-    assert 'version: "0.6.0"' in cff
+    assert 'version: "0.7.1"' in cff
     assert "https://github.com/Kralie/PaperRigor" in cff
     assert "PolyForm-Noncommercial-1.0.0" in cff
     assert re.search(r'alias:\s*"?Kralie"?', cff) is not None
@@ -103,7 +103,7 @@ def test_citation_security_contributing_and_sarif_identity() -> None:
 
     sarif = json.loads(render_sarif(AuditReport(target="paper.tex")))
     driver = sarif["runs"][0]["tool"]["driver"]
-    assert driver["version"] == "0.6.0"
+    assert driver["version"] == "0.7.1"
     assert driver["informationUri"] == "https://github.com/Kralie/PaperRigor"
 
 

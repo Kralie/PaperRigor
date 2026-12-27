@@ -1,0 +1,4 @@
+[paperrigor]
+profile = "general"
+fail_on = "P0"
+data_claims_file = "data_claims.csv"

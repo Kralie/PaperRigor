@@ -223,13 +223,15 @@ def test_mcp_server_protocol_tools_resources_prompts_and_stdio(tmp_path: Path) -
     # Notifications produce None
     assert handle_mcp_request({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
 
-    # Tool catalog has 16 complete direct-callable tools (v0.5.0 parity)
+    # Tool catalog has 18 complete direct-callable tools (v0.7.0 parity)
     tools_resp = handle_mcp_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
     assert tools_resp is not None
     tool_names = [t["name"] for t in tools_resp["result"]["tools"]]
-    assert len(tool_names) == 16
+    assert len(tool_names) == 18
     assert "decode_academic_text" in tool_names
     assert "audit_manuscript" in tool_names
+    assert "audit_data_claims" in tool_names
+    assert "scaffold_data_claims" in tool_names
     assert "verify_bibtex_online" in tool_names
 
     # Stateless direct call to decode_academic_text
