@@ -1,0 +1,10 @@
+sample_id,cohort,status,response_s,sensitivity_v,thickness_um,temp_c,passed,gain_pp
+S01,A,valid,0.0120,0.00412,1480,-12.5,yes,5.0
+S02,A,valid,0.0122,0.00425,1510,-10.0,yes,5.0
+S03,A,valid,0.0124,0.00418,1495,-8.5,yes,5.0
+S04,A,valid,0.0126,0.00431,1520,-7.0,yes,5.0
+S05,B,valid,0.0121,0.00409,1490,-6.0,yes,5.0
+S06,B,valid,0.0125,0.00422,1505,-5.0,yes,5.0
+S07,B,valid,0.0127,0.00428,1500,-4.0,yes,5.0
+S08,B,valid,0.0127,0.00415,1500,-3.2,no,5.0
+S09,B,excluded,NA,NA,1500,25.0,no,NA
