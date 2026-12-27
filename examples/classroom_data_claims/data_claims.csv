@@ -1,0 +1,8 @@
+claim_id,source_file,op,column,filter,denominator_filter,source_unit,reported_value,reported_unit,rounding_mode,manuscript_anchor,manuscript_pattern,notes
+DC-01,data/classroom_trials.csv,count,sample_id,status==valid,,,8,,exact,,,Valid experimental sample size (checked in both Abstract and Methods; reproduces classroom n=8 vs n=7 check)
+DC-02,data/repeated_runs.csv,nunique,subject_id,,,,8,,exact,,,Distinct independent subjects across 24 repeated measurements
+DC-03,data/classroom_trials.csv,mean_sd,response_s,status==valid,,s,12.4 +/- 0.27,ms,standard,,,Mean +/- sample SD response time converted from s to ms
+DC-04,data/classroom_trials.csv,pct,,status==valid; passed==yes,status==valid,%,87.5,%,standard,,,Pass rate across valid samples (7/8 = 87.5%)
+DC-05,data/classroom_trials.csv,mean,thickness_um,status==valid,,um,1.50,mm,standard,,,Mean substrate thickness converted from um to mm (1500 um = 1.50 mm)
+DC-06,data/classroom_trials.csv,mean,gain_pp,status==valid,,pp,5.0,pp,standard,,,Absolute percentage-point gain (must stay pp rather than relative %)
+DC-07,data/summary_metrics.json,cell,experiment.ambient_temp_c,,,C,25.0,C,standard,,,Ambient calibration temperature from nested JSON summary
