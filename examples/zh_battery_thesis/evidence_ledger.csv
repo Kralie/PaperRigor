@@ -1,0 +1,4 @@
+claim_id,section,claim_summary,evidence_tier,source_ref,reading_depth,condition_scope,verification_status,notes
+ZH-01,摘要/第2节,15 nm 氧化锌缓冲层将界面面比电阻降至 68 +/- 9 Ohm*cm^2,MEASURED,data/eis_log,PRIMARY_DATA,25 +/- 1 C 对称电池; n=6,VERIFIED,已制备对称电池实测
+ZH-02,摘要,8 nm 超薄缓冲层预计进一步降低界面阻抗,UNVERIFIED_DESIGN,sim/phase_field_v1,DESIGN_DOC,25 C 理想均匀界面; 拟合 RMSE < 4%,PENDING_EXPERIMENT,尚待后续制备验证的仿真预测
+ZH-03,第1节,现有研究多集中于 <=0.2 mA/cm^2 静态润湿机制,LITERATURE,bib:wang2022,FULL_TEXT,室温对称电池文献综述,VERIFIED,已核对全文
