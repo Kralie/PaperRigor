@@ -139,3 +139,17 @@ Executed by `paperrigor read decode`, `paperrigor read import`, MCP `decode_acad
 | **L4** | Cautious Speculation / Partial Attribution | 谨慎推测 / 部分归因 | `may account for`, `could arise from`, `at least in part`, `可能归因于` |
 | **L5** | Open Hypothesis / Tentative Explanation | 弱猜想 / 开放假设 | `one plausible explanation`, `we speculate`, `remains to be tested`, `推测`, `尚待验证` |
 
+### H. Opt-In Quantitative Claim vs. Source-Data Verification (`DAT-001`–`DAT-006`, v0.7.x)
+
+Activated **only** when `--data-claims <path>`, `data_claims_file` in `paperrigor.toml`, `paperrigor data check`, or MCP `audit_data_claims` is explicitly supplied. All rules use exact `Decimal` arithmetic over local CSV/TSV/JSON files and explicit inline comment tags (`% pr:claim=ID` / `<!-- pr:claim=ID -->`) or unique clause-level `manuscript_anchor` bindings (never force-matching unbound prose numbers):
+
+| Rule ID | Sev | Scope & Purpose |
+| :--- | :---: | :--- |
+| `DAT-001` | P0 | Invalid/duplicate `claim_id`, unsupported `op`, or missing/out-of-workspace `source_file` path in `data_claims.csv` (blocks absolute paths and `..` traversal). |
+| `DAT-002` | P0/P1 | Source computation or pattern configuration failure (missing column, invalid filter/JSON path, insufficient rows, invalid `rounding_mode`, invalid or op-incompatible `manuscript_pattern` regex, or unparseable `reported_value`). |
+| `DAT-003` | P0 | Incompatible physical or statistical unit families between `source_unit` and reported unit (including strict separation of absolute percentage points `pp` vs. relative `%`). |
+| `DAT-004` | P0 | Quantitative value mismatch between reported prose/manifest value and deterministically recomputed source table statistic (exact zero-tolerance equality on integer counts `count`/`n`/`nunique`; exact `Decimal` rounding check on continuous metrics, subset-scoped percentages/fractions, `mean ± SD`, `median [Q1–Q3]`, and ranges). |
+| `DAT-005` | P1/P2 | Conservative abstention when a bound manuscript tag/anchor is missing or yields no extractable metric (`P1`), or when an ambiguous span has multiple candidates (`P2`)—never guesses or silently passes. |
+| `DAT-006` | P1 | Manifest row defines neither `reported_value` nor any active manuscript tag/anchor, so no check was executed. |
+
+
