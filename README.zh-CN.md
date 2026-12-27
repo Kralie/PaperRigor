@@ -7,7 +7,7 @@
 
 ---
 
-**立即体验：** [下载 v0.6.0 完整源码包](https://github.com/Kralie/PaperRigor/releases/tag/v0.6.0-archive)（Assets 中的 ZIP）。仓库源码目录正在同步。
+**立即体验：** [下载 v0.6.0 完整源码包](https://github.com/Kralie/PaperRigor/releases/tag/v0.6.0-archive)（Assets 中的 ZIP）。也可以克隆仓库，或使用 [v0.6.0 Release](https://github.com/Kralie/PaperRigor/releases/tag/v0.6.0) 的 wheel 安装。
 
 ## 为什么做 PaperRigor？
 
@@ -34,7 +34,7 @@
 仅需 **Python 3.10+**，**零第三方运行时依赖**（纯 Python 标准库）。
 
 ```bash
-# 方式 A（推荐，完全离线）：安装随发布提供的预构建通用 wheel（与源码包并列分发）
+# 方式 A（推荐，完全离线）：安装随发布提供的预构建通用 wheel（v0.6.0 Release 的 Assets）
 pip install --no-index --no-deps paperrigor-0.6.0-py3-none-any.whl
 paperrigor --version
 

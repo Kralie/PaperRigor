@@ -11,7 +11,7 @@
 
 ---
 
-**Try it now:** [Download the complete v0.6.0 source package](https://github.com/Kralie/PaperRigor/releases/tag/v0.6.0-archive) from Assets. The repository source tree is being synchronized.
+**Try it now:** [Download the complete v0.6.0 source package](https://github.com/Kralie/PaperRigor/releases/tag/v0.6.0-archive) from Assets. You can also clone the repository or use the [v0.6.0 release](https://github.com/Kralie/PaperRigor/releases/tag/v0.6.0) wheel.
 
 ## Why PaperRigor?
 
@@ -53,7 +53,7 @@ Requires **Python 3.10+**. **Zero third-party runtime dependencies** (Python Sta
 
 ```bash
 # Option A (Recommended for offline installs): Install the companion prebuilt universal wheel
-# (distributed alongside the .zip/.tar.gz release archive on https://github.com/Kralie/PaperRigor)
+# (available in the v0.6.0 release assets)
 pip install --no-index --no-deps paperrigor-0.6.0-py3-none-any.whl
 paperrigor --version
 
