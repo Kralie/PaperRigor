@@ -1,18 +1,17 @@
 # PaperRigor v0.6.0
 
-**A Source-Available, Noncommercial, Local-First, Agent-Native Scientific Rigor Workbench Connecting Paper Reading, Claim–Evidence Ledgers, Manuscript Auditing, BibTeX Verification, and Peer-Review Rebuttals**
+**A Local-First, Agent-Native Scientific Rigor Workbench Connecting Paper Reading, Claim–Evidence Ledgers, Manuscript Auditing, BibTeX Verification, and Peer-Review Rebuttals**
 
 [English README](README.md) · [简体中文说明](README.zh-CN.md) · [Rules & Profiles](docs/RULES_AND_PROFILES.md) · [Install & Usage](docs/INSTALL_AND_USAGE.md) · [Licensing & Compliance](docs/LICENSING_AND_COMPLIANCE.md) · [Agent Skill](skills/paperrigor/SKILL.md)
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](#1-installation-offline-or-online)
 [![Zero Runtime Dependencies](https://img.shields.io/badge/runtime%20deps-0%20(stdlib%20only)-brightgreen.svg)](#3-verified-local-first--opt-in-network-boundary)
 [![MCP 16 Tools](https://img.shields.io/badge/MCP-16%20tools%20%7C%206%20resources-blueviolet.svg)](#b-connect-to-modern-coding-agents-codex-cli--claude-code--cursor)
-[![Code: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/code-PolyForm%20Noncommercial%201.0.0-orange.svg)](LICENSE)
-[![Docs: CC BY-NC-SA 4.0](https://img.shields.io/badge/docs-CC%20BY--NC--SA%204.0-lightgrey.svg)](LICENSE-DOCS)
 
-> **Source-Available / Noncommercial Notice**: Maintained by **Kralie** at [`Kralie/PaperRigor`](https://github.com/Kralie/PaperRigor). Free for personal study, graduate research, universities, educational institutions, public research organizations, and noncommercial use under **PolyForm Noncommercial License 1.0.0** ([`LICENSE`](LICENSE)) for software and **CC BY-NC-SA 4.0** ([`LICENSE-DOCS`](LICENSE-DOCS)) for original educational/documentation materials. **Commercial profit/use is restricted** without a separate license; PaperRigor is **source-available / noncommercial** and is **not** OSI-approved open source.
 
 ---
+
+**Try it now:** [Download the complete v0.6.0 source package](https://github.com/Kralie/PaperRigor/releases/tag/v0.6.0-archive) from Assets. The repository source tree is being synchronized.
 
 ## Why PaperRigor?
 
@@ -193,10 +192,10 @@ PYTHONPATH=src python3 -m pytest -q tests
 
 ---
 
-## 5. License, Noncommercial Terms & Attribution
+## 5. License & Attribution
 
 - **Maintainer**: **Kralie** (`https://github.com/Kralie/PaperRigor`)
 - **Software**: [PolyForm Noncommercial License 1.0.0](LICENSE) (`https://polyformproject.org/licenses/noncommercial/1.0.0`)
 - **Original Educational & Non-Code Content**: [CC BY-NC-SA 4.0](LICENSE-DOCS) (`https://creativecommons.org/licenses/by-nc-sa/4.0/`)
 - **Required Notice**: See [NOTICE](NOTICE) (`Required Notice: Copyright 2026 Kralie (https://github.com/Kralie/PaperRigor)`)
-- **Third-Party Preservation**: PaperRigor is **source-available / noncommercial** (not OSI-approved open source). All demo corpora and reading examples are 100% original synthetic data; external dependencies, public APIs, standards, and scholarly citations retain their original licenses and owners—see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [docs/LICENSING_AND_COMPLIANCE.md](docs/LICENSING_AND_COMPLIANCE.md).
+- **Usage and third-party notices**: PaperRigor is source-available under the licenses above, not OSI-approved open source. Commercial use requires separate authorization where required by the license. All demo corpora and reading examples are 100% original synthetic data; external dependencies, public APIs, standards, and scholarly citations retain their original licenses and owners—see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [docs/LICENSING_AND_COMPLIANCE.md](docs/LICENSING_AND_COMPLIANCE.md).

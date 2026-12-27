@@ -1,12 +1,13 @@
 # PaperRigor v0.6.0（简体中文说明）
 
-**源码公开、非商业使用（Source-Available / Noncommercial）、本地优先、Agent 原生的研究生科研全链路工作台：贯通论文精读、证据台账、稿件自查、引文核验与同行评审答复**
+**本地优先、Agent 原生的研究生科研全链路工作台：贯通论文精读、证据台账、稿件自查、引文核验与同行评审答复**
 
 [English README](README.md) · [简体中文说明](README.zh-CN.md) · [规则与期刊配置](docs/RULES_AND_PROFILES.md) · [安装与使用手册](docs/INSTALL_AND_USAGE.md) · [许可证与合规说明](docs/LICENSING_AND_COMPLIANCE.md) · [Agent Skill](skills/paperrigor/SKILL.md)
 
-> **许可与非商业声明**：本项目由 **Kralie** 维护，预定发布仓库为 [`Kralie/PaperRigor`](https://github.com/Kralie/PaperRigor)。原创软件代码采用官方 **PolyForm Noncommercial License 1.0.0**（[`LICENSE`](LICENSE)），原创非代码教学与文档内容采用 **CC BY-NC-SA 4.0**（[`LICENSE-DOCS`](LICENSE-DOCS)）。**面向个人学习科研、高校、教育机构、公共科研机构与非营利组织免费使用；未经另行书面授权禁止商业获利使用**。由于限制商业用途，本项目属于 **源码公开 / 非商业（Source-Available / Noncommercial）** 项目，**并非 OSI 认证开源软件**。
 
 ---
+
+**立即体验：** [下载 v0.6.0 完整源码包](https://github.com/Kralie/PaperRigor/releases/tag/v0.6.0-archive)（Assets 中的 ZIP）。仓库源码目录正在同步。
 
 ## 为什么做 PaperRigor？
 
@@ -132,9 +133,9 @@ PaperRigor 不承诺“绝对零隐私风险”（整体隐私还取决于操作
 
 ---
 
-## 4. 许可、非商业边界与第三方声明
+## 4. 许可与第三方声明
 
-- **公开维护者与预定仓库**：**Kralie** · `https://github.com/Kralie/PaperRigor`
+- **公开维护者与仓库**：**Kralie** · `https://github.com/Kralie/PaperRigor`
 - **原创软件许可**：官方 **PolyForm Noncommercial License 1.0.0**（见 [LICENSE](LICENSE)，`https://polyformproject.org/licenses/noncommercial/1.0.0`）
 - **原创非代码教学与文档内容许可**：**CC BY-NC-SA 4.0**（见 [LICENSE-DOCS](LICENSE-DOCS)，`https://creativecommons.org/licenses/by-nc-sa/4.0/`）
 - **必备声明（Required Notice）**：分发或基于本项目进行非商业修改时须保留 [NOTICE](NOTICE) 中的 `Required Notice: Copyright 2026 Kralie (https://github.com/Kralie/PaperRigor)` 与相应许可文本。
