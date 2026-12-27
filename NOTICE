@@ -1,0 +1,44 @@
+Required Notice: Copyright 2026 Kralie (https://github.com/Kralie/PaperRigor)
+
+PaperRigor is a source-available, noncommercial project maintained by Kralie
+(https://github.com/Kralie/PaperRigor). It is NOT OSI-approved open source.
+
+===============================================================================
+LICENSING SCOPE SUMMARY (see LICENSE, LICENSE-DOCS, and THIRD_PARTY_NOTICES.md)
+===============================================================================
+
+1. Original Software — PolyForm Noncommercial License 1.0.0 (see LICENSE)
+   URL: https://polyformproject.org/licenses/noncommercial/1.0.0
+   SPDX: PolyForm-Noncommercial-1.0.0
+   Applies to all original software components owned by Kralie, including:
+   - src/paperrigor/ (Python package, parsers, rules, CLI, MCP server, Web UI)
+   - tests/ (automated test suite)
+   - pyproject.toml, .github/workflows/, and generated workspace/agent templates
+
+   Permitted uses include personal study/research and use by educational
+   institutions, public research organizations, charities, and government
+   institutions (see LICENSE for binding terms). Commercial use and commercial
+   redistribution require a separate written license from Kralie.
+
+2. Original Educational & Non-Code Content — CC BY-NC-SA 4.0 (see LICENSE-DOCS)
+   URL: https://creativecommons.org/licenses/by-nc-sa/4.0/
+   SPDX: CC-BY-NC-SA-4.0
+   Applies to all original non-code instructional, documentation, and synthetic
+   teaching materials owned by Kralie, including:
+   - README.md, README.zh-CN.md, CHANGELOG.md, CONTRIBUTING.md, SECURITY.md
+   - docs/ (installation, rules/profiles, and licensing/compliance guides)
+   - examples/ (synthetic English and Chinese manuscripts, notes, ledgers,
+     BibTeX files, reviewer comments, and rebuttal letters)
+   - skills/paperrigor/SKILL.md and .agents/skills/paperrigor/SKILL.md
+   - Standalone educational prose excerpts derived from the curated synthetic
+     sentence/phrase banks in src/paperrigor/reading_bank.py and
+     src/paperrigor/phrasebank.py when reused outside the software package
+
+3. Third-Party Components, APIs, Specifications & References (NOT Relicensed)
+   No third-party code, fonts, datasets, or copyrighted manuscripts are
+   vendored in this repository. External runtime/build/dev ecosystems (Python
+   Standard Library, setuptools, pytest), public scholarly APIs (Crossref,
+   OpenAlex), open protocol specifications (MCP, Agent Skills, SARIF 2.1.0,
+   JSON-RPC 2.0), public publisher editorial policies, and cited scholarly
+   works remain subject to their respective original licenses and owners.
+   See THIRD_PARTY_NOTICES.md for the complete item-by-item inventory.
