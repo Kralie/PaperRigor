@@ -1,0 +1,4 @@
+claim_id,section,claim_summary,evidence_tier,source_ref,reading_depth,condition_scope,verification_status,notes
+CLM-01,Sec. 3,Rev-A bridge voltage is 1.15 +/- 0.03 mV at 1.0 mL/min,MEASURED,file:data/benchtop_summary.csv,PRIMARY_DATA,25 +/- 1 C dry N2; n=5 devices,VERIFIED,Verified against benchtop summary CSV
+CLM-02,Abstract,Rev-B isolation trench projects 0.25 ms response time,UNVERIFIED_DESIGN,sim/revB_model_v2,DESIGN_DOC,Calibrated FEM (RMSE=2.8% on Rev-A); laminar N2,PENDING_EXPERIMENT,Explicitly scoped as pre-fabrication projection
+CLM-03,Sec. 1,Prior single-bridge sensor achieves sub-millisecond response,LITERATURE,bib:patel2021,FULL_TEXT,Dry air steady flow; Table 2,VERIFIED,Confirmed in full text

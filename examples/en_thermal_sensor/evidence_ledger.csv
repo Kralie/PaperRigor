@@ -1,0 +1,5 @@
+claim_id,section,claim_summary,evidence_tier,source_ref,reading_depth,condition_scope,verification_status,notes
+CLM-01,Sec. 3,Rev-A bridge voltage is 1.15 mV at 1.0 mL/min,MEASURED,file:data/missing_file.csv,PRIMARY_DATA,,VERIFIED,Missing local artifact and condition scope
+CLM-02,Abstract,Rev-B trench reduces response time to 0.25 ms,UNVERIFIED_DESIGN,sim/revB.mph,DESIGN_DOC,Ideal laminar flow,VERIFIED,Improperly marked VERIFIED before hardware fabrication
+CLM-03,Sec. 1 / Fig. 1,Prior single-bridge sensor achieves 0.4 ms response,LITERATURE,bib:patel2021,ABSTRACT_ONLY,Dry air,NEEDS_FULLTEXT,Abstract-only data feeding a figure
+CLM-04,Sec. 1,Missing reference benchmark,LITERATURE,bib:nonexistent2025,FULL_TEXT,Dry air,CONFLICT,Missing BibTeX key and unresolved conflict

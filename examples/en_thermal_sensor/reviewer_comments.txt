@@ -1,0 +1,7 @@
+Reviewer 1:
+1. The abstract claims an 18% improvement in thermal efficiency without stating whether this is relative or percentage points, and without sample size.
+2. Please clearly separate Rev-A hardware measurements from Rev-B finite-element projections.
+
+Reviewer 2:
+1. Figure 1 caption relies solely on color ("red and blue curves"). Please add line styles and error-bar definitions.
+2. Please add an explicit Limitations subsection discussing humid and pulsating flow regimes.
