@@ -13,16 +13,21 @@ STARTER_CONFIG = """# PaperRigor configuration file
 # Run: paperrigor check manuscript.tex --config paperrigor.toml
 
 [paperrigor]
-profile = "optica"            # general | optica | aps | aps_prl | ieee | nature | thesis
+profile = "optica"            # general | ai_draft | optica | aps | aps_prl | ieee | nature | thesis
+# focus = "ai_risks"          # all | ai_risks (default for ai_draft; folds low-value surface alerts)
 fail_on = "P0"                # P0 | P1 | P2 | none
 disabled_rules = []
 ignored_acronyms = ["RMS", "SNR"]
 protected_bib_terms = ["SiO2", "MEMS"]
 terminology_file = "terminology.csv"
 evidence_ledger_file = "evidence_ledger.csv"
-# data_claims_file = "data_claims.csv"  # Opt-in: machine-verify bound prose numbers against CSV/TSV/JSON (DAT-001..006)
+# metrics_file = "metrics.json"             # Optional L1 minimal key-value metrics without CSV
+# data_claims_file = "data_claims.csv"      # Optional L2 CSV/TSV/JSON table verification (DAT-001..006)
+# recman_bridge_file = "evidence_bridge.csv" # Optional decoupled recman bridge snapshot (BRG-001..004)
+# recman_bridge_scope = "auto"              # auto | manuscript | project
+# recman_bridge_max_age_hours = 168         # Warn via BRG-004 if bridge snapshot is older than this
 bib_file = "references.bib"
-reading_notes_path = "notes/literature"
+reading_notes_path = "notes/literature"     # Accepts Markdown notes dir/file OR 3-column citation_strength.csv
 
 # Example lab-specific custom rule (optional)
 [[custom_rules]]
@@ -108,56 +113,49 @@ STARTER_MCP_JSON = """{
 
 STARTER_AGENTS_MD = """# Research Writing & Verification Rules (PaperRigor)
 
-1. **Deterministic Verification Before Finishing**: After editing any `.tex` or `.md` manuscript file, run PaperRigor (`audit_manuscript` via MCP or `paperrigor check` via CLI) and resolve every `P0` blocking finding.
-2. **Epistemic Continuity (Read -> Write)**: When reading papers or Zotero/Obsidian highlights, classify epistemic strength (`L1`–`L5`) via `decode_academic_text` / `paperrigor read decode` and record scope caveats in `notes/literature/<citekey>.md`. Do not inflate `L4`/`L5` hedged literature findings into `L1` assertions (`CIT-005`).
-3. **Opt-In Quantitative Claim-vs-Source Verification**: Whenever the project maintains a `data_claims.csv` manifest (or you want to verify key `n=`, `%`, `mean +/- SD`, or range numbers against local CSV/TSV/JSON tables), run `audit_data_claims` / `paperrigor data check` (or bind lines with `% pr:claim=ID` / `<!-- pr:claim=ID -->`). Never guess or force-match unbound numbers.
-4. **Zero Fabricated Citations or Metrics**: Never invent DOIs, sample sizes, or experimental results. Before submitting or citing new external entries, verify DOIs via `verify_bibtex_online` or `paperrigor bib references.bib --verify-online` (explicit opt-in; transmits only public DOIs, never manuscript text).
-5. **Peer-Review Rebuttal Discipline**: Use `rebuttal_studio` or `paperrigor rebuttal check` to guarantee 100% reviewer comment coverage, zero unresolved placeholders, neutral scholarly tone, and valid revised manuscript line bounds.
+1. **High-Signal AI-Draft Checks First**: After editing any `.tex` or `.md` manuscript, run `audit_manuscript` (`focus="ai_risks"` or `profile="ai_draft"`) or `paperrigor check manuscript.tex --focus ai_risks` to catch zero-CSV revision drift (`CON-001..003`), dangling keys, and provenance issues without surface noise.
+2. **Citation Existence & Tone Shift**: Verify DOIs with explicit opt-in `verify_bibtex_online` / `paperrigor bib references.bib --verify-online` (never treat missing DOI as fake literature or unverified as passed). Check epistemic inflation (`CIT-005`) using either reading notes or a 3-column `citation_strength.csv` (`citekey,epistemic_level,scope_note`).
+3. **Zero-CSV to CSV Quantitative Verification**:
+   - **L0 (No CSV)**: Run `audit_data_claims(mode="audit_sheet")` / `paperrigor data audit-sheet manuscript.md` to generate a 5-minute manual checklist for Excel/Origin/Prism users.
+   - **L1 (Minimal JSON)**: Bind `pr:metric=KEY` against a small `metrics.json` (`--metrics`).
+   - **L2 (CSV/TSV/JSON tables)**: Use opt-in `data_claims.csv` (`DAT-001..006`).
+4. **Decoupled recman Bridge**: When `evidence_bridge.csv` is present, pass `--recman-bridge` (scoped to the current manuscript by default) to catch missing, superseded, drifted, or stale evidence (`BRG-001..004`).
+5. **Rebuttal Discipline**: Use `rebuttal_studio` / `paperrigor rebuttal check` to guarantee 100% reviewer comment coverage and valid line bounds.
 """
 
 STARTER_CLAUDE_MD = """# PaperRigor Instructions for Claude Code
 
 See `AGENTS.md` and `.claude/skills/paperrigor/SKILL.md` for full verification rules.
 
-- Use PaperRigor MCP tools (`.mcp.json`) or CLI (`paperrigor`) after editing `.tex`/`.md`/`.bib`/rebuttal files.
-- Resolve all `P0` findings before declaring a manuscript or rebuttal ready.
+- Run `audit_manuscript` (or `paperrigor check --focus ai_risks`) after editing `.tex`/`.md`/`.bib`/rebuttal files.
+- Never report unverified DOIs or missing source tables as passed; check `verification_coverage`.
 - Keep `verify_bibtex_online` / `--verify-online` strictly opt-in (transmits public DOIs only).
 """
 
 STARTER_AGENT_SKILL_MD = """---
 name: paperrigor
-description: Deterministic local-first scientific reading-to-writing verification workbench (epistemic decoding, Zotero/Obsidian note import, reading/phrasebank lookup, LaTeX/Markdown rigor audit, terminology check, BibTeX hygiene & opt-in Crossref/OpenAlex DOI check, claim-evidence ledger, opt-in quantitative data-claim verification against CSV/TSV/JSON tables, pre-submission checklist, and peer-review rebuttal auditing) via CLI or stdio MCP.
+description: Local-first scientific verification for AI-assisted drafts via CLI or stdio MCP: real citation & tone-shift checks (opt-in DOI check + 3-column CSV CIT-005), zero-CSV revision consistency (CON-001..003), zero-CSV 5-min data audit sheets (L0), minimal metrics.json (L1), CSV/TSV/JSON data_claims (L2), decoupled recman bridge (BRG-001..004), and rebuttal checks.
 ---
 
 # PaperRigor Agent Skill
 
-Use PaperRigor as the deterministic verification backbone when helping a researcher read papers, manage citations, verify quantitative claims against source tables, draft or polish a LaTeX/Markdown manuscript, or respond to peer reviewers.
+Use PaperRigor as a deterministic verifier—never report unchecked items as passed.
 
-## Direct Agent-Callable MCP Tools (18 Tools — Full CLI Parity)
-- **Reading & Knowledge**: `decode_academic_text`, `scaffold_reading_note`, `import_reading_notes`, `query_reading_bank`, `query_phrasebank`
-- **Manuscript & Terminology**: `audit_manuscript` (auto-discovers `paperrigor.toml` and companion files, including optional `data_claims.csv`), `audit_terminology`
-- **Bibliography**: `audit_bibtex` (local hygiene + safe `--fix`), `verify_bibtex_online` (**ONLY** tool with `openWorldHint: true`; explicit opt-in Crossref/OpenAlex DOI & retraction check)
-- **Evidence Provenance**: `init_evidence_ledger`, `audit_evidence_ledger`
-- **Quantitative Source Verification (Opt-In)**: `scaffold_data_claims` (inspect CSV/TSV/JSON or emit starter `data_claims.csv`), `audit_data_claims` (verify bound `n`/`N`/`nunique`, `%`, `mean +/- SD`, `median [Q1, Q3]`, ranges, SI units, rounding `DAT-001..006`)
-- **Rebuttal & Checklist**: `rebuttal_studio` (`scaffold` | `check`), `generate_checklist` (`markdown` | `csv`)
-- **Discovery & Setup**: `list_rules_and_profiles` (all rules, profiles & canonical CSV schemas), `init_workspace`, `get_agent_config`
+## Core Workflows (MCP Tools / CLI Parity — 18 Tools)
+1. **AI-Draft High-Signal Audit (Zero CSV)**: `audit_manuscript(focus="ai_risks")` / `paperrigor check paper.md --focus ai_risks` — checks `CON-001..003` (cross-section `n`, caption vs body, repeated headline metrics), citations, and provenance while folding low-value surface alerts.
+2. **Real Citations & Tone Shift**:
+   - Opt-in online DOI check (`openWorldHint: true`, sends ONLY public DOIs): `verify_bibtex_online` / `paperrigor bib refs.bib --verify-online`. Missing DOI on `@article`/`@inproceedings` yields `BIB-017` (P2 blind spot, never fake); `@book`/`@misc`/submitted entries are skipped; inspect `verification_coverage`.
+   - Tone inflation (`CIT-005`): pass reading notes OR a 3-column `citation_strength.csv` (`citekey,epistemic_level,scope_note`) to `reading_notes_path`.
+3. **Quantitative Check Ladder (No Excel Parser Needed)**:
+   - **L0 (Zero CSV)**: `audit_data_claims(mode="audit_sheet", manuscript_path=...)` / `paperrigor data audit-sheet paper.md` — 5-minute manual checklist for Excel/Origin/Prism.
+   - **L1 (Minimal JSON)**: `audit_data_claims(metrics_path="metrics.json", manuscript_path=...)` / `paperrigor data check --metrics metrics.json --manuscript paper.md`.
+   - **L2 (Raw Tables)**: `scaffold_data_claims` + `audit_data_claims(data_claims_path=...)` (`DAT-001..006`).
+4. **Decoupled recman Bridge**: pass `recman_bridge_path` (and optional `recman_root`) to `audit_manuscript` or run `paperrigor bridge check evidence_bridge.csv --manuscript paper.md` (`BRG-001..004`, manuscript-scoped by default).
+5. **Reading, BibTeX & Rebuttal**: `decode_academic_text`, `scaffold_reading_note`, `import_reading_notes`, `audit_bibtex`, `audit_evidence_ledger`, `rebuttal_studio`, `generate_checklist`, `list_rules_and_profiles`.
 
-## Canonical Companion CSV Schemas
-- `evidence_ledger.csv`: `claim_id,section,claim_summary,evidence_tier,source_ref,reading_depth,condition_scope,verification_status,notes`
-- `data_claims.csv` (opt-in): `claim_id,source_file,op,column,filter,denominator_filter,source_unit,reported_value,reported_unit,rounding_mode,manuscript_anchor,manuscript_pattern,notes`
-- `terminology.csv`: `preferred_term,forbidden_aliases,note` (`forbidden_variants` also accepted as alias)
-
-## Preferred Tool Sequence (MCP or CLI)
-1. **Inspect Rules/Schemas**: `list_rules_and_profiles` / `paperrigor rules` & `paperrigor profiles`.
-2. **Read -> Evidence**: `decode_academic_text` -> `scaffold_reading_note` -> `import_reading_notes` (`paperrigor read decode|note|import --to-ledger evidence_ledger.csv --append`).
-3. **Data -> Quantitative Claims (Opt-In)**: `scaffold_data_claims` -> bind manuscript lines with `% pr:claim=ID` (LaTeX) or `<!-- pr:claim=ID -->` (Markdown) or unique `manuscript_anchor` -> `audit_data_claims` (`paperrigor data check data_claims.csv --manuscript paper.md`).
-4. **Write -> Audit**: `audit_manuscript` / `paperrigor check manuscript.tex` (auto-discovers `paperrigor.toml`).
-5. **BibTeX Hygiene**: `audit_bibtex` (`fix=true`) / `paperrigor bib references.bib --fix`, plus explicit opt-in `verify_bibtex_online` / `paperrigor bib references.bib --verify-online`.
-6. **Revise -> Rebuttal**: `rebuttal_studio(action="scaffold"|"check")` / `paperrigor rebuttal check`, followed by `generate_checklist`.
-
-## Privacy & Network Boundary
-- 17 of 18 MCP tools (`openWorldHint: false`) and all default CLI commands run 100% locally with zero outbound HTTP calls.
-- Only `verify_bibtex_online` (`openWorldHint: true`) / `--verify-online` contacts public registries (`api.crossref.org`, `api.openalex.org`), transmitting ONLY public DOIs and never unpublished manuscript prose or local data tables.
+## Boundaries
+- 17/18 MCP tools (`openWorldHint: false`) run 100% locally with zero network imports.
+- Only `verify_bibtex_online` / `--verify-online` contacts Crossref/OpenAlex (DOIs only).
 """
 
 

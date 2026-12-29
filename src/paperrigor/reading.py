@@ -8,6 +8,7 @@ provenance ledgers and citation-inflation auditing (CIT-005).
 from __future__ import annotations
 
 import csv
+import io
 import os
 import re
 import tempfile
@@ -69,7 +70,9 @@ _L2_RE = re.compile(
 _L1_RE = re.compile(
     r"\b(?:unambiguously|conclusively|exclusively|definitively|definitely|"
     r"(?:clearly\s+)?prove(?:s|d|n)?|demonstrate(?:s|d)?|confirm(?:s|ed)?|"
-    r"establish(?:es|ed)?\s+(?:that|conclusively)|sole\s+rate-limiting|sole\s+mechanism)\b|"
+    r"(?:directly|clearly|conclusively|definitively)\s+establish(?:es|ed)?|"
+    r"establish(?:es|ed)?\s+(?:that|conclusively|definitively|causality|superior|a\s+(?:causal|direct|definitive))|"
+    r"sole\s+rate-limiting|sole\s+mechanism)\b|"
     r"(?:明确证实|严格证明|确证|完全证实|证明了|证实了)",
     re.IGNORECASE,
 )
@@ -757,19 +760,108 @@ def parse_zotero_or_obsidian_notes(
     return cards
 
 
+CITATION_STRENGTH_CSV_HEADERS: list[str] = [
+    "citekey",
+    "max_strength",
+    "source_quote_or_note",
+]
+
+VALID_STRENGTH_LEVELS: set[str] = {"L1", "L2", "L3", "L4", "L5"}
+
+
+def _looks_like_citation_strength_csv(text: str) -> bool:
+    for line in text.lstrip("\ufeff").splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        low = s.lower()
+        return ("," in low) and ("citekey" in low) and ("max_strength" in low or "epistemic_level" in low)
+    return False
+
+
+def parse_citation_strength_csv(
+    text: str,
+    source_file: str = "<citation_strength.csv>",
+) -> list[ReadingCard]:
+    """Parse lightweight 3-column citation strength CSV (citekey,max_strength,source_quote_or_note)."""
+    cleaned = text.lstrip("\ufeff")
+    if not cleaned.strip():
+        return []
+    reader = csv.DictReader(io.StringIO(cleaned))
+    reader.fieldnames = [f.strip().lower() if f is not None else "" for f in (reader.fieldnames or [])]
+    fields = {f for f in reader.fieldnames if f}
+    if "citekey" not in fields or not (fields & {"max_strength", "epistemic_level"}):
+        raise ValueError(
+            "Citation strength CSV requires columns 'citekey' and 'max_strength' "
+            f"(canonical header: {', '.join(CITATION_STRENGTH_CSV_HEADERS)})."
+        )
+    cards: list[ReadingCard] = []
+    for idx, row in enumerate(reader, start=2):
+        ck = (row.get("citekey") or "").strip().lstrip("@")
+        raw_lvl = (row.get("max_strength") or row.get("epistemic_level") or "").strip().upper()
+        quote = (
+            row.get("source_quote_or_note")
+            or row.get("source_quote")
+            or row.get("quote")
+            or row.get("note")
+            or ""
+        ).strip()
+        if not ck and not raw_lvl and not quote:
+            continue
+        if not ck:
+            raise ValueError(f"Citation strength CSV row {idx} is missing 'citekey'.")
+        if raw_lvl not in VALID_STRENGTH_LEVELS:
+            raise ValueError(
+                f"Citation strength CSV row {idx} ('{ck}') has invalid max_strength '{raw_lvl}'. "
+                f"Allowed values: L1, L2, L3, L4, L5."
+            )
+        cards.append(
+            ReadingCard(
+                citekey=ck,
+                quote=quote or f"Recorded max strength {raw_lvl} for {ck}",
+                epistemic_level=raw_lvl,
+                claim_layer="INFERENCE" if raw_lvl in {"L4", "L5"} else "OBSERVATION",
+                page="",
+                layer=2,
+                title=ck,
+                source_file=source_file,
+                line_no=idx,
+                has_direct_quote=bool(quote),
+            )
+        )
+    return cards
+
+
+def load_reading_cards_from_text(text: str, source_file: str = "<reading_notes>") -> list[ReadingCard]:
+    """Auto-detect 3-column citation strength CSV or Zotero/Obsidian Markdown notes from raw text."""
+    if source_file.lower().endswith(".csv") or _looks_like_citation_strength_csv(text):
+        return parse_citation_strength_csv(text, source_file=source_file)
+    return parse_zotero_or_obsidian_notes(text, source_file=source_file)
+
+
 def load_reading_cards(path: str | Path) -> list[ReadingCard]:
-    """Load ReadingCards from a single Markdown note or a directory of Markdown notes."""
+    """Load ReadingCards from Markdown notes, a 3-column citation strength CSV, or a directory."""
     p = Path(path)
     if not p.exists():
         raise FileNotFoundError(f"Reading notes path not found: {path}")
     cards: list[ReadingCard] = []
     if p.is_file():
-        cards.extend(parse_zotero_or_obsidian_notes(p.read_text(encoding="utf-8-sig"), source_file=str(p)))
+        raw = p.read_text(encoding="utf-8-sig")
+        if p.suffix.lower() == ".csv":
+            cards.extend(parse_citation_strength_csv(raw, source_file=str(p)))
+        else:
+            cards.extend(load_reading_cards_from_text(raw, source_file=str(p)))
     elif p.is_dir():
         for md in sorted(p.rglob("*.md")):
             if any(part.startswith(".") for part in md.relative_to(p).parts):
                 continue
             cards.extend(parse_zotero_or_obsidian_notes(md.read_text(encoding="utf-8-sig"), source_file=str(md)))
+        for csv_file in sorted(p.rglob("*.csv")):
+            if any(part.startswith(".") for part in csv_file.relative_to(p).parts):
+                continue
+            raw = csv_file.read_text(encoding="utf-8-sig")
+            if _looks_like_citation_strength_csv(raw):
+                cards.extend(parse_citation_strength_csv(raw, source_file=str(csv_file)))
     return cards
 
 
@@ -967,12 +1059,78 @@ def render_reading_note_template(
 # Reading -> Writing Bridge: CIT-005 Citation Epistemic Inflation Audit
 # ---------------------------------------------------------------------------
 
+_HEDGED_L1_RE = re.compile(
+    r"\b(?:may|might|could|would|can)\s+(?:possibly\s+|potentially\s+|partially\s+)?"
+    r"(?:prove|demonstrate|confirm|establish)\b|"
+    r"(?:可能|或许|有望)(?:证明|证实|确证)",
+    re.IGNORECASE,
+)
+
+_NEGATED_L2_RE = re.compile(
+    r"\b(?:do(?:es)?\s+not|did\s+not|cannot|can\s+not|fail(?:s|ed)?\s+to|unable\s+to|not\s+yet)\s+"
+    r"(?:show|reveal|indicate|provide)\b|"
+    r"(?:并未|未能|不能|未|尚不足以)(?:表明|揭示|显示|支持)",
+    re.IGNORECASE,
+)
+
+_MODAL_HEDGE_GUARD_RE = re.compile(
+    r"\b(?:may|might|could|would|suggest(?:s|ed|ing)?|appear(?:s|ed)?|seem(?:s|ed)?|"
+    r"likely|possibly|potentially|plausibly|tentative(?:ly)?|hypothesize(?:s|d)?|"
+    r"speculate(?:s|d)?|preliminary|partially)\b|"
+    r"(?:可能|或许|提示|推测|猜想|似乎|有望|初步|部分|倾向于)",
+    re.IGNORECASE,
+)
+
+_SELF_SUBJECT_BEFORE_L2_RE = re.compile(
+    r"(?:\b(?:fig(?:ure)?\.?\s*\d+[a-z]?|table\s*\d+|section\s*\d+|eq(?:uation)?\.?\s*\(?\d+\)?|"
+    r"we|our\s+(?:[a-z0-9-]+\s+){0,3}(?:results?|data|model|method|study|experiments?|measurements?|"
+    r"analysis|findings?|prototype|device|sensor|fixture|system|approach|framework|pipeline|classifier|controller|setup)|"
+    r"this\s+(?:study|paper|work|section|experiment|method|model|system)|as\s+shown\s+in|shown\s+in)\b|"
+    r"(?:图\s*\d+|表\s*\d+|本文|我们(?:的[\u4e00-\u9fff]{1,8})?))\s*[^.;。；]{0,24}$",
+    re.IGNORECASE,
+)
+
+
+def _extract_attributable_l1_hits(sentence_text: str) -> list[str]:
+    """Return L1 strong-assertion hits in sentence_text that are NOT self-referential (e.g. 'our fixture demonstrates ...')."""
+    hits: list[str] = []
+    for m in _L1_RE.finditer(sentence_text):
+        prefix = sentence_text[max(0, m.start() - 64) : m.start()]
+        if _SELF_SUBJECT_BEFORE_L2_RE.search(prefix):
+            continue
+        hits.append(m.group(0))
+    return hits
+
+
+def _extract_attributable_l2_hits(sentence_text: str) -> list[str]:
+    """Return L2 cue hits in sentence_text that are NOT self-referential (e.g. 'Figure 1 shows' / 'Our results show')."""
+    hits: list[str] = []
+    for m in _L2_RE.finditer(sentence_text):
+        matched = m.group(0)
+        low = matched.lower()
+        prefix = sentence_text[max(0, m.start() - 64) : m.start()]
+        suffix = sentence_text[m.end() : min(len(sentence_text), m.end() + 18)]
+        # Skip descriptive passive cross-references like "as shown in Fig. 2"
+        if low == "shown" and (re.search(r"\bas\s*$", prefix, re.IGNORECASE) or re.match(r"^\s+in\b", suffix, re.IGNORECASE)):
+            continue
+        if _SELF_SUBJECT_BEFORE_L2_RE.search(prefix):
+            continue
+        hits.append(matched)
+    return hits
+
 
 def audit_citation_epistemic_alignment(
     ms: ParsedManuscript,
     reading_cards: list[ReadingCard],
 ) -> list[Finding]:
-    """Check whether manuscript citations inflate L4/L5 reading-note claims into L1 assertions (CIT-005)."""
+    """Check whether manuscript citations inflate reading-note / citation-strength claims (CIT-005).
+
+    Detects:
+    - L4/L5 -> L1 strong assertion inflation (P1)
+    - L3 -> L1 strong assertion inflation (P1, when not negated, modal-hedged, or self-attributed)
+    - L4/L5 -> unhedged L2 strong-support inflation (P1, guarding against hedges, negation, and self-subjects like 'Fig. 1 shows')
+    - Layer-1 (abstract/survey-only) -> L1 strong assertion (P2)
+    """
     if not reading_cards or not ms.citations:
         return []
 
@@ -984,7 +1142,6 @@ def audit_citation_epistemic_alignment(
     if not by_key:
         return []
 
-    # Build quick lookup from (file, line_no) -> SourceLine
     line_map = {(sl.file, sl.line_no): sl for sl in ms.lines}
     findings: list[Finding] = []
     seen: set[tuple[str, int, str]] = set()
@@ -997,22 +1154,12 @@ def audit_citation_epistemic_alignment(
         if sl is None or sl.in_code or sl.in_math:
             continue
 
-        # Evaluate only the specific sentence containing this citation key when possible
         sentence_text = sl.text
         for _, cand in _split_academic_sentences(sl.text):
             if occ.key in cand or occ.raw in cand:
                 sentence_text = cand
                 break
 
-        # Skip if manuscript sentence explicitly negates the L1 verb
-        if _NEGATED_L1_RE.search(sentence_text):
-            continue
-
-        ms_l1_hits = [m.group(0) for m in _L1_RE.finditer(sentence_text)]
-        if not ms_l1_hits:
-            continue
-
-        # Determine strongest epistemic level supported by the researcher's own reading notes for this key
         known_levels = [c.epistemic_level for c in cards if c.epistemic_level in {"L1", "L2", "L3", "L4", "L5"}]
         max_layer = max(c.layer for c in cards)
         best_supported = max(known_levels, key=lambda lv: EPISTEMIC_RANK[lv]) if known_levels else "NEUTRAL"
@@ -1021,46 +1168,86 @@ def audit_citation_epistemic_alignment(
         if sig in seen:
             continue
 
-        if best_supported in {"L4", "L5"}:
-            seen.add(sig)
-            sample_card = next((c for c in cards if c.epistemic_level == best_supported), cards[0])
-            findings.append(
-                Finding(
-                    rule_id="CIT-005",
-                    severity=Severity.P1,
-                    category="Reading-to-Writing Epistemic Alignment",
-                    message=(
-                        f"Citation strength inflation for '{occ.key}': manuscript uses L1 strong-assertion "
-                        f"language ({', '.join(ms_l1_hits[:2])}), but your reading notes record '{occ.key}' "
-                        f"only at {best_supported} ({EPISTEMIC_LABELS[best_supported]})."
-                    ),
-                    file=occ.file,
-                    line=occ.line_no,
-                    excerpt=sentence_text[:180],
-                    suggestion=(
-                        f"Calibrate citation wording to {best_supported} (e.g., 'suggests', 'hypothesizes', "
-                        f"'may account for') or verify primary full-text evidence in {sample_card.source_file or 'your reading note'}."
-                    ),
-                    reference="PaperRigor Read-to-Write Epistemic Continuity (CIT-005)",
+        # 1. Check L1 strong assertion in manuscript
+        ms_l1_hits = (
+            []
+            if (_NEGATED_L1_RE.search(sentence_text) or _HEDGED_L1_RE.search(sentence_text))
+            else _extract_attributable_l1_hits(sentence_text)
+        )
+        if ms_l1_hits:
+            if best_supported in {"L3", "L4", "L5"}:
+                seen.add(sig)
+                sample_card = next((c for c in cards if c.epistemic_level == best_supported), cards[0])
+                findings.append(
+                    Finding(
+                        rule_id="CIT-005",
+                        severity=Severity.P1,
+                        category="Reading-to-Writing Epistemic Alignment",
+                        message=(
+                            f"Citation strength inflation for '{occ.key}': manuscript uses L1 strong-assertion "
+                            f"language ({', '.join(ms_l1_hits[:2])}), but your notes record '{occ.key}' "
+                            f"only at {best_supported} ({EPISTEMIC_LABELS[best_supported]})."
+                        ),
+                        file=occ.file,
+                        line=occ.line_no,
+                        excerpt=sentence_text[:180],
+                        suggestion=(
+                            f"Calibrate citation wording to {best_supported} (e.g., 'suggests', 'is consistent with', "
+                            f"'may account for') or verify primary full-text evidence in {sample_card.source_file or 'your reading note'}."
+                        ),
+                        reference="PaperRigor Read-to-Write Epistemic Continuity (CIT-005)",
+                    )
                 )
-            )
-        elif max_layer == 1:
-            seen.add(sig)
-            findings.append(
-                Finding(
-                    rule_id="CIT-005",
-                    severity=Severity.P2,
-                    category="Reading-to-Writing Epistemic Alignment",
-                    message=(
-                        f"Strong L1 citation of Layer-1 (survey/abstract-only) reading note '{occ.key}' "
-                        f"using '{ms_l1_hits[0]}'."
-                    ),
-                    file=occ.file,
-                    line=occ.line_no,
-                    excerpt=sentence_text[:180],
-                    suggestion="Verify the full text and experimental conditions (Layer >= 2) before citing this work with L1 certainty.",
-                    reference="PaperRigor Read-to-Write Epistemic Continuity (CIT-005)",
+                continue
+            if max_layer == 1:
+                seen.add(sig)
+                findings.append(
+                    Finding(
+                        rule_id="CIT-005",
+                        severity=Severity.P2,
+                        category="Reading-to-Writing Epistemic Alignment",
+                        message=(
+                            f"Strong L1 citation of Layer-1 (survey/abstract-only) reading note '{occ.key}' "
+                            f"using '{ms_l1_hits[0]}'."
+                        ),
+                        file=occ.file,
+                        line=occ.line_no,
+                        excerpt=sentence_text[:180],
+                        suggestion="Verify the full text and experimental conditions (Layer >= 2) before citing this work with L1 certainty.",
+                        reference="PaperRigor Read-to-Write Epistemic Continuity (CIT-005)",
+                    )
                 )
-            )
+                continue
+
+        # 2. Check unhedged L2 inflation for L4/L5 cautious/speculative source claims
+        if (
+            best_supported in {"L4", "L5"}
+            and not _NEGATED_L2_RE.search(sentence_text)
+            and not _MODAL_HEDGE_GUARD_RE.search(sentence_text)
+        ):
+            ms_l2_hits = _extract_attributable_l2_hits(sentence_text)
+            if ms_l2_hits:
+                seen.add(sig)
+                sample_card = next((c for c in cards if c.epistemic_level == best_supported), cards[0])
+                findings.append(
+                    Finding(
+                        rule_id="CIT-005",
+                        severity=Severity.P1,
+                        category="Reading-to-Writing Epistemic Alignment",
+                        message=(
+                            f"Citation tone shift for '{occ.key}': manuscript uses unhedged L2 language "
+                            f"({', '.join(ms_l2_hits[:2])}), but your notes record '{occ.key}' "
+                            f"only at {best_supported} ({EPISTEMIC_LABELS[best_supported]})."
+                        ),
+                        file=occ.file,
+                        line=occ.line_no,
+                        excerpt=sentence_text[:180],
+                        suggestion=(
+                            f"Preserve the source's cautious framing ({best_supported}: e.g., 'may', 'could', "
+                            f"'suggests', 'hypothesizes') or verify stronger evidence in {sample_card.source_file or 'your reading note'}."
+                        ),
+                        reference="PaperRigor Read-to-Write Epistemic Continuity (CIT-005)",
+                    )
+                )
 
     return findings

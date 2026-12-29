@@ -9,15 +9,53 @@ from typing import Any
 from .models import AuditReport, Severity
 
 
+def _coverage_notice_lines(report: AuditReport) -> list[str]:
+    """Build honest coverage lines so unverified areas are never mistaken for a full PASS."""
+    cov = report.metrics.get("verification_coverage")
+    if not isinstance(cov, dict):
+        return []
+    out: list[str] = []
+    unchecked = cov.get("unchecked_areas") or []
+    abstained = int(cov.get("abstained_checks", 0) or 0)
+    missing_doi = int(cov.get("missing_doi_blind_spot", 0) or 0)
+    unver_net = int(cov.get("unverified_network", 0) or 0)
+    if unchecked:
+        out.append("Unchecked areas (not verified in this run):")
+        for item in unchecked:
+            out.append(f"  - {item}")
+    if abstained > 0:
+        out.append(f"Abstained checks (manual review needed): {abstained}")
+    if missing_doi > 0 or unver_net > 0:
+        out.append(
+            f"Online DOI coverage note: {cov.get('note', f'missing_doi={missing_doi}, unreachable={unver_net}')}"
+        )
+    return out
+
+
 def render_text(report: AuditReport) -> str:
     c = report.counts
+    focus_mode = report.metrics.get("focus_mode")
+    folded_cnt = int(report.metrics.get("folded_surface_count", 0) or 0)
+    focus_tag = f" | Focus: {focus_mode}" if focus_mode else ""
     lines = [
-        f"PaperRigor v{report.version} | Target: {report.target} | Profile: {report.profile}",
+        f"PaperRigor v{report.version} | Target: {report.target} | Profile: {report.profile}{focus_tag}",
         f"Readiness Score: {report.score}/100  (P0: {c['P0']} | P1: {c['P1']} | P2: {c['P2']} | Total: {len(report.findings)})",
-        "-" * 78,
     ]
+    if focus_mode == "ai_risks" and folded_cnt > 0:
+        lines.append(
+            f"Surface lint folded under --focus ai_risks: {folded_cnt} item(s) (pass --focus all to inspect)."
+        )
+    lines.append("-" * 78)
+
+    cov_lines = _coverage_notice_lines(report)
     if not report.findings:
-        lines.append("PASS: No issues detected under the active profile.")
+        if cov_lines:
+            lines.append(
+                "NO ISSUES DETECTED IN CHECKED SCOPE (PARTIAL COVERAGE — unverified areas remain; not a full verification pass)."
+            )
+            lines.extend(cov_lines)
+        else:
+            lines.append("PASS: No issues detected under the active profile.")
         return "\n".join(lines) + "\n"
 
     for f in report.sorted_findings():
@@ -30,6 +68,10 @@ def render_text(report: AuditReport) -> str:
             lines.append(f"  Suggestion: {f.suggestion}")
         if f.reference:
             lines.append(f"  Reference:  {f.reference}")
+        lines.append("")
+    if cov_lines:
+        lines.append("-" * 78)
+        lines.extend(cov_lines)
         lines.append("")
     return "\n".join(lines)
 
@@ -81,20 +123,33 @@ def render_markdown(report: AuditReport) -> str:
         f"- **Findings**: **{len(report.findings)}** (`P0`: {c['P0']}, `P1`: {c['P1']}, `P2`: {c['P2']})",
         "",
     ]
+    cov_lines = _coverage_notice_lines(report)
     if report.metrics:
         lines.append("## Scan Metrics")
         lines.append("")
         lines.append("| Metric | Value |")
         lines.append("| :--- | :--- |")
         for k, v in report.metrics.items():
-            if v is not None:
+            if v is not None and k != "folded_surface_findings":
                 lines.append(f"| `{_md_cell(k)}` | {_md_cell(v)} |")
+        lines.append("")
+
+    if cov_lines:
+        lines.append("## Verification Coverage (Unverified != Passed)")
+        lines.append("")
+        for cl in cov_lines:
+            lines.append(cl if cl.startswith("  -") else f"- {cl}")
         lines.append("")
 
     lines.append("## Findings")
     lines.append("")
     if not report.findings:
-        lines.append("No issues detected under the active profile.")
+        if cov_lines:
+            lines.append(
+                "No issues detected in checked scope (**partial coverage** — review unchecked areas above before submission)."
+            )
+        else:
+            lines.append("No issues detected under the active profile.")
         return "\n".join(lines) + "\n"
 
     lines.append("| Severity | Rule | Location | Message | Suggested Action |")

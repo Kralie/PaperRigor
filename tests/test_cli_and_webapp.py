@@ -77,7 +77,7 @@ def test_cli_exit_codes_and_formats(tmp_path: Path) -> None:
 
 def test_webapp_api_handlers() -> None:
     code, meta = handle_api_request("/api/meta", {})
-    assert code == 200 and len(meta["profiles"]) == 7 and len(meta["phrasebank"]) >= 6
+    assert code == 200 and len(meta["profiles"]) == 8 and len(meta["phrasebank"]) >= 6
 
     code, err = handle_api_request("/api/audit", {"manuscript": "   "})
     assert code == 400 and "error" in err

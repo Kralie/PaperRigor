@@ -7,19 +7,20 @@ authors:
     website: "https://github.com/Kralie"
 repository-code: "https://github.com/Kralie/PaperRigor"
 url: "https://github.com/Kralie/PaperRigor"
-version: "0.7.1"
+version: "0.8.1"
 date-released: "2026-12-27"
 license: "PolyForm-Noncommercial-1.0.0"
 abstract: >-
   PaperRigor is a local-first, agent-native, bilingual (EN/ZH) reading-to-writing
-  scientific rigor workbench connecting academic reading calibration (L1-L5),
-  Zotero/Obsidian note bridges, claim-evidence provenance ledgers, opt-in
-  machine-verifiable quantitative claim-vs-source auditing (CSV/TSV/JSON),
-  LaTeX/Markdown auditing, BibTeX hygiene with explicit opt-in Crossref/OpenAlex
-  DOI verification, peer-review rebuttal auditing, and a zero-dependency 18-tool
-  stdio MCP server. Original software is licensed under PolyForm Noncommercial
-  License 1.0.0 and original educational/documentation content under CC BY-NC-SA 4.0
-  (source-available / noncommercial, not OSI open source).
+  scientific rigor workbench focused on real AI-assisted drafting risks: citation
+  verification with explicit coverage reporting, epistemic tone-shift detection,
+  zero-CSV intra-manuscript revision consistency and 5-minute manual audit sheets,
+  optional minimal metrics.json or CSV/TSV/JSON quantitative checks, a decoupled
+  recman evidence-bridge verifier, peer-review rebuttal auditing, and a
+  zero-dependency 18-tool stdio MCP server. Original software is licensed under
+  PolyForm Noncommercial License 1.0.0 and original educational/documentation
+  content under CC BY-NC-SA 4.0 (source-available / noncommercial, not OSI open
+  source).
 keywords:
   - academic-writing
   - scientific-writing

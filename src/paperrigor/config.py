@@ -33,6 +33,7 @@ class PaperRigorConfig:
 
     profile: str = "general"
     fail_on: str = "P0"
+    focus: str = ""  # "" -> profile default ("ai_risks" for ai_draft, "all" otherwise)
     disabled_rules: list[str] = field(default_factory=list)
     ignored_acronyms: list[str] = field(default_factory=list)
     protected_bib_terms: list[str] = field(default_factory=list)
@@ -40,12 +41,19 @@ class PaperRigorConfig:
     terminology_file: str = ""
     evidence_ledger_file: str = ""
     data_claims_file: str = ""
+    metrics_file: str = ""
     bib_file: str = ""
     reading_notes_path: str = ""
+    recman_bridge_file: str = ""
+    recman_root: str = ""
+    recman_bridge_scope: str = "auto"
+    recman_bridge_max_age_hours: float = 168.0
 
 
 VALID_FAIL_ON = {"P0", "P1", "P2", "none"}
 VALID_SEVERITIES = {"P0", "P1", "P2"}
+VALID_FOCUS = {"all", "ai_risks"}
+VALID_BRIDGE_SCOPES = {"auto", "manuscript", "project"}
 
 
 def _strip_toml_comment(line: str) -> str:
@@ -390,6 +398,16 @@ def normalize_fail_on(value: str) -> str:
     raise ValueError(f"Invalid fail_on threshold '{value}'. Choose from: P0, P1, P2, none.")
 
 
+def normalize_focus(value: str) -> str:
+    """Validate and normalize a --focus / focus mode (empty string keeps profile default)."""
+    cleaned = str(value).strip().lower()
+    if not cleaned:
+        return ""
+    if cleaned in VALID_FOCUS:
+        return cleaned
+    raise ValueError(f"Invalid focus mode '{value}'. Choose from: all, ai_risks.")
+
+
 def _require_string_list(root: dict[str, Any], field_name: str, cfg_path: Path) -> list[str]:
     val = root.get(field_name, [])
     if not isinstance(val, list):
@@ -433,6 +451,23 @@ def load_config(path: str | Path | None) -> PaperRigorConfig:
         root = dict(parsed)
 
     fail_on = normalize_fail_on(str(root.get("fail_on", "P0")))
+    focus = normalize_focus(str(root.get("focus", "")))
+
+    raw_bscope = str(root.get("recman_bridge_scope", "auto")).strip().lower() or "auto"
+    if raw_bscope not in VALID_BRIDGE_SCOPES:
+        raise ValueError(
+            f"Invalid 'recman_bridge_scope' in '{cfg_path}': '{raw_bscope}'. "
+            f"Choose from: {', '.join(sorted(VALID_BRIDGE_SCOPES))}."
+        )
+    raw_age = root.get("recman_bridge_max_age_hours", 168.0)
+    try:
+        bridge_max_age = float(raw_age)
+        if bridge_max_age < 0:
+            raise ValueError("must be >= 0")
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"Invalid 'recman_bridge_max_age_hours' in '{cfg_path}': {raw_age!r} ({exc})."
+        ) from exc
 
     custom_rules: list[CustomRuleConfig] = []
     top_custom = parsed.get("custom_rules")
@@ -486,6 +521,7 @@ def load_config(path: str | Path | None) -> PaperRigorConfig:
     return PaperRigorConfig(
         profile=str(root.get("profile", "general")),
         fail_on=fail_on,
+        focus=focus,
         disabled_rules=_require_string_list(root, "disabled_rules", cfg_path),
         ignored_acronyms=_require_string_list(root, "ignored_acronyms", cfg_path),
         protected_bib_terms=_require_string_list(root, "protected_bib_terms", cfg_path),
@@ -493,6 +529,11 @@ def load_config(path: str | Path | None) -> PaperRigorConfig:
         terminology_file=str(root.get("terminology_file", "")),
         evidence_ledger_file=str(root.get("evidence_ledger_file", "")),
         data_claims_file=str(root.get("data_claims_file", "")),
+        metrics_file=str(root.get("metrics_file", "")),
         bib_file=str(root.get("bib_file", "")),
         reading_notes_path=str(root.get("reading_notes_path", "")),
+        recman_bridge_file=str(root.get("recman_bridge_file", "")),
+        recman_root=str(root.get("recman_root", "")),
+        recman_bridge_scope=raw_bscope,
+        recman_bridge_max_age_hours=bridge_max_age,
     )

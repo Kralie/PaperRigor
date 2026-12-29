@@ -54,11 +54,17 @@ def test_verbatim_official_license_files_and_notice() -> None:
     assert "CC BY-NC-SA 4.0" in notice_txt or "Attribution-NonCommercial-ShareAlike 4.0" in notice_txt
     assert "NOT OSI-approved open source" in notice_txt
 
+    gitattributes_path = REPO_ROOT / ".gitattributes"
+    assert gitattributes_path.is_file(), "Missing root .gitattributes pinning LICENSE and LICENSE-DOCS to LF"
+    ga_txt = gitattributes_path.read_text(encoding="utf-8")
+    assert re.search(r"(?m)^LICENSE\s+.*\beol=lf\b", ga_txt), ".gitattributes must pin LICENSE to eol=lf"
+    assert re.search(r"(?m)^LICENSE-DOCS\s+.*\beol=lf\b", ga_txt), ".gitattributes must pin LICENSE-DOCS to eol=lf"
+
 
 def test_pyproject_noncommercial_pep639_metadata_and_maintainer() -> None:
     pyproject_txt = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert paperrigor.__version__ == "0.7.1"
-    assert AuditReport(target="x.tex").version == "0.7.1"
+    assert paperrigor.__version__ == "0.8.1"
+    assert AuditReport(target="x.tex").version == "0.8.1"
     assert "Kralie" in pyproject_txt
     assert "OSI Approved" not in pyproject_txt
     assert 'license = "PolyForm-Noncommercial-1.0.0 AND CC-BY-NC-SA-4.0"' in pyproject_txt
@@ -67,7 +73,7 @@ def test_pyproject_noncommercial_pep639_metadata_and_maintainer() -> None:
         data = tomllib.loads(pyproject_txt)
         project = data["project"]
         assert project["name"] == "paperrigor"
-        assert project["version"] == "0.7.1"
+        assert project["version"] == "0.8.1"
         assert project["dependencies"] == []
         assert project["license"] == "PolyForm-Noncommercial-1.0.0 AND CC-BY-NC-SA-4.0"
         assert set(project["license-files"]) >= {
@@ -88,7 +94,7 @@ def test_pyproject_noncommercial_pep639_metadata_and_maintainer() -> None:
 
 def test_citation_security_contributing_and_sarif_identity() -> None:
     cff = (REPO_ROOT / "CITATION.cff").read_text(encoding="utf-8")
-    assert 'version: "0.7.1"' in cff
+    assert 'version: "0.8.1"' in cff
     assert "https://github.com/Kralie/PaperRigor" in cff
     assert "PolyForm-Noncommercial-1.0.0" in cff
     assert re.search(r'alias:\s*"?Kralie"?', cff) is not None
@@ -103,7 +109,7 @@ def test_citation_security_contributing_and_sarif_identity() -> None:
 
     sarif = json.loads(render_sarif(AuditReport(target="paper.tex")))
     driver = sarif["runs"][0]["tool"]["driver"]
-    assert driver["version"] == "0.7.1"
+    assert driver["version"] == "0.8.1"
     assert driver["informationUri"] == "https://github.com/Kralie/PaperRigor"
 
 
@@ -120,6 +126,8 @@ def test_no_osi_open_source_claims_or_placeholders_or_private_leaks() -> None:
         REPO_ROOT / "pyproject.toml",
         REPO_ROOT / "docs" / "INSTALL_AND_USAGE.md",
         REPO_ROOT / "docs" / "LICENSING_AND_COMPLIANCE.md",
+        REPO_ROOT / "docs" / "RULES_AND_PROFILES.md",
+        REPO_ROOT / "docs" / "RECMAN_BRIDGE_CONTRACT.md",
         REPO_ROOT / "skills" / "paperrigor" / "SKILL.md",
         REPO_ROOT / ".agents" / "skills" / "paperrigor" / "SKILL.md",
     ]
@@ -149,10 +157,10 @@ def test_no_osi_open_source_claims_or_placeholders_or_private_leaks() -> None:
         assert not placeholder_re.search(txt), f"Placeholder or copyright-free string in {path.name}"
         assert not private_leak_re.search(txt), f"Private workspace reference in {path.name}"
 
-    # Mirror SKILL.md files must stay byte-identical
-    assert (REPO_ROOT / "skills" / "paperrigor" / "SKILL.md").read_bytes() == (
-        REPO_ROOT / ".agents" / "skills" / "paperrigor" / "SKILL.md"
-    ).read_bytes()
+    # Mirror SKILL.md files must stay byte-identical and more concise than v0.7.1 (11263 B)
+    skill_bytes = (REPO_ROOT / "skills" / "paperrigor" / "SKILL.md").read_bytes()
+    assert skill_bytes == (REPO_ROOT / ".agents" / "skills" / "paperrigor" / "SKILL.md").read_bytes()
+    assert len(skill_bytes) < 11263, f"SKILL.md grew beyond v0.7.1 size: {len(skill_bytes)} B"
 
     # Repo-wide private-path sanitation across all text files
     for p in sorted(REPO_ROOT.rglob("*")):

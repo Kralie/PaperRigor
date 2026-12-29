@@ -1,3 +1,6 @@
-# Preserve the exact upstream license bytes across platforms.
-/LICENSE text eol=lf
-/LICENSE-DOCS text eol=lf
+# Pin verbatim license and notice files to LF line endings across OSes
+# (prevents Windows Git checkout CRLF conversion from breaking verbatim SHA-256 checks)
+LICENSE text eol=lf
+LICENSE-DOCS text eol=lf
+NOTICE text eol=lf
+THIRD_PARTY_NOTICES.md text eol=lf

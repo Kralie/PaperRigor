@@ -2,25 +2,47 @@
 
 from __future__ import annotations
 
-__version__ = "0.7.1"
+__version__ = "0.8.1"
 
 from .bibtex import audit_bibtex, format_and_fix_bibtex, parse_bibtex_file, parse_bibtex_text
+from .bridge import (
+    RECMAN_BRIDGE_HEADERS,
+    VALID_BRIDGE_SCOPES,
+    BridgeRow,
+    audit_recman_bridge,
+    load_recman_bridge,
+    parse_recman_bridge_text,
+)
 from .checklist import render_checklist_csv, render_checklist_markdown
-from .config import CustomRuleConfig, PaperRigorConfig, load_config
+from .config import (
+    VALID_FOCUS,
+    CustomRuleConfig,
+    PaperRigorConfig,
+    load_config,
+    normalize_focus,
+)
+from .consistency import audit_manuscript_consistency
 from .data_claims import (
     DATA_CLAIMS_HEADERS,
     VALID_DATA_OPS,
     VALID_ROUNDING_MODES,
     DataClaimRow,
+    MetricSpec,
     audit_data_claims,
+    audit_metrics_json,
+    build_data_audit_sheet,
     check_rounding_match,
     compute_from_source,
     convert_unit,
     load_data_claims,
+    load_metrics_json,
     parse_data_claims_text,
+    parse_metrics_json_text,
+    render_data_audit_sheet,
     render_starter_data_claims_csv,
     scaffold_data_claims_from_source,
     write_starter_data_claims,
+    write_starter_metrics_json,
 )
 from .evidence import (
     audit_evidence_ledger,
@@ -44,6 +66,7 @@ from .parsers import parse_latex_file, parse_latex_text, parse_manuscript, parse
 from .phrasebank import PHRASEBANK
 from .profiles import PROFILES, JournalProfile, get_profile
 from .reading import (
+    CITATION_STRENGTH_CSV_HEADERS,
     EPISTEMIC_LABELS,
     EPISTEMIC_RANK,
     ReadingCard,
@@ -54,6 +77,8 @@ from .reading import (
     decode_academic_text,
     export_cards_to_ledger_csv,
     load_reading_cards,
+    load_reading_cards_from_text,
+    parse_citation_strength_csv,
     parse_zotero_or_obsidian_notes,
     reading_cards_to_ledger_rows,
     render_reading_note_template,
@@ -70,6 +95,7 @@ from .reporters import (
 )
 from .rules import (
     REGISTRY,
+    SURFACE_FOLDING_ALLOWLIST,
     RuleMeta,
     RuleRegistry,
     audit_manuscript,
@@ -86,6 +112,8 @@ __all__ = [
     "__version__",
     "AuditReport",
     "BibEntry",
+    "BridgeRow",
+    "CITATION_STRENGTH_CSV_HEADERS",
     "CaptionItem",
     "CitationOccurrence",
     "CustomRuleConfig",
@@ -97,28 +125,37 @@ __all__ = [
     "Finding",
     "JournalProfile",
     "LedgerRow",
+    "MetricSpec",
     "PHRASEBANK",
     "PROFILES",
     "PaperRigorConfig",
     "ParsedManuscript",
     "READING_EXAMPLES_BANK",
+    "RECMAN_BRIDGE_HEADERS",
     "REGISTRY",
     "ReadingCard",
     "RuleMeta",
     "RuleRegistry",
+    "SURFACE_FOLDING_ALLOWLIST",
     "SectionSpan",
     "SentenceDecode",
     "Severity",
     "SourceLine",
+    "VALID_BRIDGE_SCOPES",
     "VALID_DATA_OPS",
+    "VALID_FOCUS",
     "VALID_ROUNDING_MODES",
     "audit_bibtex",
     "audit_citation_epistemic_alignment",
     "audit_data_claims",
     "audit_evidence_ledger",
     "audit_manuscript",
+    "audit_manuscript_consistency",
+    "audit_metrics_json",
     "audit_reading_text",
     "audit_rebuttal",
+    "audit_recman_bridge",
+    "build_data_audit_sheet",
     "check_rounding_match",
     "classify_epistemic_level",
     "compute_from_source",
@@ -132,21 +169,29 @@ __all__ = [
     "load_config",
     "load_data_claims",
     "load_evidence_ledger",
+    "load_metrics_json",
     "load_reading_cards",
+    "load_reading_cards_from_text",
+    "load_recman_bridge",
+    "normalize_focus",
     "parse_bibtex_file",
     "parse_bibtex_text",
+    "parse_citation_strength_csv",
     "parse_data_claims_text",
     "parse_evidence_ledger_text",
     "parse_latex_file",
     "parse_latex_text",
     "parse_manuscript",
     "parse_markdown_text",
+    "parse_metrics_json_text",
+    "parse_recman_bridge_text",
     "parse_reviewer_comments",
     "parse_zotero_or_obsidian_notes",
     "reading_cards_to_ledger_rows",
     "render_agent_config",
     "render_checklist_csv",
     "render_checklist_markdown",
+    "render_data_audit_sheet",
     "render_html",
     "render_json",
     "render_markdown",
@@ -162,4 +207,5 @@ __all__ = [
     "scaffold_response_letter",
     "write_starter_data_claims",
     "write_starter_ledger",
+    "write_starter_metrics_json",
 ]

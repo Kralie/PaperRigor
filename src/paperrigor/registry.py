@@ -171,6 +171,41 @@ def _save_cache(cache_path: Path | None, data: dict[str, Any]) -> None:
         pass
 
 
+NON_DOI_ENTRY_TYPES: set[str] = {
+    "book",
+    "inbook",
+    "incollection",
+    "phdthesis",
+    "mastersthesis",
+    "techreport",
+    "misc",
+    "unpublished",
+    "manual",
+    "proceedings",
+    "booklet",
+}
+
+_UNPUBLISHED_HINT_RE = re.compile(
+    r"\b(?:submitted|in\s+prep(?:aration)?|in\s+press|to\s+appear|under\s+review|"
+    r"forthcoming|unpublished|manuscript\s+in\s+preparation)\b|"
+    r"(?:投稿中|在审|待发表|未发表|审稿中)",
+    re.IGNORECASE,
+)
+
+
+def _is_non_doi_exempt_entry(entry: BibEntry) -> tuple[bool, str]:
+    """Return (True, reason) for books, theses, techreports, misc, or unpublished/in-prep items."""
+    etype = entry.entry_type.strip().lower()
+    if etype in NON_DOI_ENTRY_TYPES:
+        return True, f"Entry type '@{etype}' is exempt from DOI requirement."
+    status_blob = " ".join(
+        entry.fields.get(k, "") for k in ("note", "howpublished", "journal", "booktitle", "year", "pubstate")
+    )
+    if _UNPUBLISHED_HINT_RE.search(status_blob):
+        return True, "Entry is marked unpublished/submitted/in-press and does not yet have a registered DOI."
+    return False, ""
+
+
 def verify_bibtex_entries_online(
     entries: list[BibEntry],
     *,
@@ -180,6 +215,14 @@ def verify_bibtex_entries_online(
     fetcher: FetcherFn | None = None,
 ) -> tuple[list[Finding], dict[str, Any]]:
     """Verify BibTeX DOIs against Crossref and OpenAlex (explicit opt-in only).
+
+    Policy (v0.8.0):
+    - Missing DOI is NEVER treated as fabricated literature (BIB-013 P0 does not fire).
+    - Missing DOI on DOI-eligible published types (@article, @inproceedings, @conference)
+      is NEVER silently treated as passed: emits BIB-017 (P2) blind-spot notice and records
+      explicit verification_coverage counts.
+    - Non-DOI types (@book, @phdthesis, @techreport, @misc, @unpublished, etc.) and
+      submitted/in-prep entries are skipped cleanly with status SKIPPED_NON_DOI_TYPE and 0 findings.
 
     Returns (findings, summary_dict).
     """
@@ -201,7 +244,15 @@ def verify_bibtex_entries_online(
 
     findings: list[Finding] = []
     results: list[RegistryVerification] = []
-    counts = {"verified": 0, "retracted": 0, "not_found": 0, "mismatch": 0, "unverified": 0, "skipped_no_doi": 0}
+    counts = {
+        "verified": 0,
+        "retracted": 0,
+        "not_found": 0,
+        "mismatch": 0,
+        "unverified": 0,
+        "skipped_no_doi": 0,
+        "skipped_non_doi_type": 0,
+    }
     online_404_count = 0
     dois_queried_online: list[str] = []
     cache_hits = 0
@@ -209,7 +260,45 @@ def verify_bibtex_entries_online(
     for entry in entries:
         raw_doi = entry.fields.get("doi", "").strip()
         if not raw_doi:
-            counts["skipped_no_doi"] += 1
+            exempt, exempt_reason = _is_non_doi_exempt_entry(entry)
+            if exempt:
+                counts["skipped_non_doi_type"] += 1
+                results.append(
+                    RegistryVerification(
+                        key=entry.key,
+                        doi="",
+                        status="SKIPPED_NON_DOI_TYPE",
+                        source="local_policy",
+                        details=exempt_reason,
+                    )
+                )
+            else:
+                counts["skipped_no_doi"] += 1
+                results.append(
+                    RegistryVerification(
+                        key=entry.key,
+                        doi="",
+                        status="MISSING_DOI",
+                        source="local_policy",
+                        details="Journal/conference entry lacks a DOI; online registry lookup was not performed (unverified, not treated as fake).",
+                    )
+                )
+                findings.append(
+                    Finding(
+                        rule_id="BIB-017",
+                        severity=Severity.P2,
+                        category="Online Citation Verification",
+                        message=(
+                            f"Verification blind spot: '@{entry.entry_type}{{{entry.key}}}' has no DOI, so it was NOT "
+                            f"checked online against Crossref/OpenAlex (not flagged as fabricated, but not verified)."
+                        ),
+                        file=entry.file,
+                        line=entry.line_no,
+                        excerpt=f"title = {{{entry.fields.get('title', '')[:120]}}}",
+                        suggestion="Add the publisher DOI to enable machine verification, or confirm existence manually on the publisher page.",
+                        reference="PaperRigor Verification Coverage Policy (BIB-017)",
+                    )
+                )
             continue
 
         doi = normalize_doi(raw_doi)
@@ -435,6 +524,8 @@ def verify_bibtex_entries_online(
         executed_rules.extend(["BIB-014", "BIB-015"])
     if counts["unverified"] > 0:
         executed_rules.append("BIB-016")
+    if counts["skipped_no_doi"] > 0:
+        executed_rules.append("BIB-017")
 
     if not dois_queried_online and cache_hits == 0:
         network_status = "no_valid_dois_to_query"
@@ -445,10 +536,48 @@ def verify_bibtex_entries_online(
     else:
         network_status = "partial_failure"
 
+    doi_eligible_total = max(0, len(entries) - counts["skipped_non_doi_type"])
+    failed_total = counts["retracted"] + counts["not_found"] + counts["mismatch"]
+    unverified_blind_spots = counts["skipped_no_doi"] + counts["unverified"]
+    coverage_ratio = (
+        round(counts["verified"] / doi_eligible_total, 4) if doi_eligible_total > 0 else 1.0
+    )
+    if doi_eligible_total == 0:
+        coverage_note = (
+            f"All {len(entries)} BibTeX entries are non-DOI types or unpublished/in-prep "
+            f"(skipped={counts['skipped_non_doi_type']}); manual check still applies."
+        )
+    elif unverified_blind_spots == 0 and failed_total == 0:
+        coverage_note = (
+            f"Verified {counts['verified']}/{doi_eligible_total} DOI-eligible entries online "
+            f"(exempt non-DOI types={counts['skipped_non_doi_type']})."
+        )
+    else:
+        coverage_note = (
+            f"Verified {counts['verified']}/{doi_eligible_total} DOI-eligible entries online; "
+            f"{counts['skipped_no_doi']} missing DOI (unverified blind spot), "
+            f"{counts['unverified']} unreachable/timed out, {failed_total} failed, "
+            f"{counts['skipped_non_doi_type']} exempt non-DOI types."
+        )
+
+    verification_coverage = {
+        "total_entries": len(entries),
+        "doi_eligible_entries": doi_eligible_total,
+        "verified": counts["verified"],
+        "failed": failed_total,
+        "unverified_network": counts["unverified"],
+        "missing_doi_blind_spot": counts["skipped_no_doi"],
+        "skipped_non_doi_type": counts["skipped_non_doi_type"],
+        "coverage_ratio": coverage_ratio,
+        "all_doi_eligible_verified": (doi_eligible_total > 0 and counts["verified"] == doi_eligible_total),
+        "note": coverage_note,
+    }
+
     summary = {
         "counts": counts,
         "results": [r.to_dict() for r in results],
         "executed_rules": executed_rules,
+        "verification_coverage": verification_coverage,
         "network_audit": {
             "network_called": len(dois_queried_online) > 0,
             "network_status": network_status,

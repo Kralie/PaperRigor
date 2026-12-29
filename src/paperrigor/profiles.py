@@ -159,6 +159,27 @@ PROFILES: dict[str, JournalProfile] = {
         guideline_url="",
         abstract_max_chars_zh=1200,
     ),
+    "ai_draft": JournalProfile(
+        name="ai_draft",
+        display_name="AI-Assisted Manuscript Draft (High-Risk Focus, EN/ZH)",
+        abstract_max_words=400,
+        abstract_max_chars=None,
+        abstract_forbid_citations=True,
+        title_forbid_novelty=True,
+        abstract_novelty_requires_qualifier=True,
+        require_data_availability=False,
+        require_body_acronym_redef=False,
+        min_caption_words_en=6,
+        min_caption_chars_zh=10,
+        notes=(
+            "Subtraction-first profile for AI-assisted drafting and multi-round revision: defaults to "
+            "--focus ai_risks (folding low-value surface formatting lint while keeping all integrity, "
+            "citation verification, epistemic tone-shift, cross-section consistency, data/metrics, and "
+            "recman bridge checks active)."
+        ),
+        guideline_url="",
+        abstract_max_chars_zh=1000,
+    ),
 }
 
 
