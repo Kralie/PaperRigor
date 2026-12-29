@@ -405,6 +405,20 @@ def audit_evidence_ledger(
                                 suggestion="Verify the relative file path (pointing to a file, not a directory) or archive the artifact in the repository.",
                             )
                         )
+        elif row.source_ref.startswith("recman:"):
+            rid = row.source_ref[7:].strip()
+            if not rid:
+                findings.append(
+                    Finding(
+                        rule_id="EVD-006",
+                        severity=Severity.P0,
+                        category="Evidence Provenance",
+                        message=f"Claim {row.claim_id} has an empty recman identifier in 'recman:'.",
+                        file=target_name,
+                        line=row.line_no,
+                        suggestion="Provide a valid recman evidence_id or file_id after 'recman:' (e.g., 'recman:EV-001').",
+                    )
+                )
 
         # 8. Conflict status reminder
         if row.verification_status == "CONFLICT":

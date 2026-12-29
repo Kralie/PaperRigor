@@ -91,13 +91,22 @@ def test_classroom_example_clean_passes_and_n7_bug_catches_three_p0_defects() ->
         profile_name="general",
         data_claims_path=CLASSROOM_EX / "data_claims.csv",
     )
-    p0_findings = [f for f in bug_rep.findings if f.severity == Severity.P0]
-    assert len(p0_findings) == 3
-    msgs = " | ".join(f.message for f in p0_findings)
+    dat_p0_findings = [
+        f for f in bug_rep.findings
+        if f.severity == Severity.P0 and f.rule_id.startswith("DAT-")
+    ]
+    assert len(dat_p0_findings) == 3
+    msgs = " | ".join(f.message for f in dat_p0_findings)
     assert "DC-01" in msgs and "n=7" in msgs and "n=8" in msgs
     assert "DC-02" in msgs and "n=24" in msgs and "n=8" in msgs
     assert "DC-06" in msgs and "pp" in msgs
-    assert {f.rule_id for f in p0_findings} == {"DAT-003", "DAT-004"}
+    assert {f.rule_id for f in dat_p0_findings} == {"DAT-003", "DAT-004"}
+    # v0.8.0 zero-CSV consistency rules also independently catch the intra-manuscript n=7 vs n=8 drift
+    con_p0_findings = [
+        f for f in bug_rep.findings
+        if f.severity == Severity.P0 and f.rule_id.startswith("CON-")
+    ]
+    assert len(con_p0_findings) >= 1
 
 
 def test_decimal_rounding_modes_ties_truncation_and_exact_counts(tmp_path: Path) -> None:
@@ -219,10 +228,11 @@ def test_opt_in_backward_compatibility_and_disabled_rules(tmp_path: Path) -> Non
     assert not any(r.startswith("DAT-") for r in rep.executed_rules)
     assert not any(f.rule_id.startswith("DAT-") for f in rep.findings)
 
-    # Confirm catalog includes all 6 DAT rules (total 64)
+    # Confirm catalog includes all 6 DAT rules plus v0.8.0 BIB-017/CON-001..003/BRG-001..004 (total 72)
     catalog_ids = {r["rule_id"] for r in get_all_rules_catalog()}
     assert {f"DAT-00{i}" for i in range(1, 7)}.issubset(catalog_ids)
-    assert len(catalog_ids) == 64
+    assert {"BIB-017", "CON-001", "CON-002", "CON-003", "BRG-001", "BRG-002", "BRG-003", "BRG-004"}.issubset(catalog_ids)
+    assert len(catalog_ids) == 72
 
 
 def test_cli_data_subcommands_config_autodiscovery_and_mcp_parity(tmp_path: Path, capsys: Any) -> None:

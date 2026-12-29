@@ -1,0 +1,4 @@
+file_id,evidence_id,cite_keys,title,version,record_date,rel_path,sha256_12,supersedes,record_status,sync_status,superseded_by,manuscript_scope
+F-002,EV-CAL-01,patel2021,Benchtop n=8 ceramic sensor calibration table,v2,2026-12-27,data/calibration_v2.csv,a1b2c3d4e5f6,EV-OLD-01,active,ok,,manuscript_clean.md;manuscript_ai_drift.md
+F-001,EV-OLD-01,,Older pre-recalibration sensor table,v1,2026-12-20,data/calibration_v1.csv,111122223333,,superseded,ok,EV-CAL-01,manuscript_ai_drift.md
+F-099,EV-OTHER-99,,Unrelated second paper thermal table,v1,2026-12-10,other_paper/thermal_old.csv,999988887777,,superseded,ok,EV-OTHER-100,other_paper.md

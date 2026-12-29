@@ -2,6 +2,44 @@
 
 All notable changes to **PaperRigor** are documented in this file.
 
+## [0.8.1] - 2026-12-27
+
+### Fixed — `recman` Full SHA-256 Priority Verification, Digest Contradiction Detection & `.gitattributes` LF Pinning
+- **Full 64-hex `sha256` live check priority & internal digest contradiction checks (`bridge.py`, `BRG-003`)**:
+  - Parsed optional full 64-hex `sha256` (or `file_sha256`) exported by 17-column `recman` bridge snapshots while keeping 100% backward compatibility with 12-column `recman v0.6+` snapshots (`sha256_12` fallback when `sha256` is absent or empty).
+  - Under `--recman-root`, live read-only verification now prioritizes full 64-hex `sha256` comparison (`metrics["live_full_sha256_checked"]`) so corrupting the trailing 52 hex characters while leaving the first 12 characters and the live file unchanged is immediately caught as **`BRG-003` (`P0`)**.
+  - Added per-row format validation (`sha256` must be 64 lowercase hex chars; `sha256_12` must be 12 lowercase hex chars) and cross-field contradiction detection (`sha256[:12] != sha256_12` -> **`BRG-003` `P0`**), executed even when `--recman-root` is not supplied.
+- **Cross-platform LF pinning for verbatim license files (`.gitattributes`)**:
+  - Restored root `.gitattributes` pinning `LICENSE`, `LICENSE-DOCS`, `NOTICE`, and `THIRD_PARTY_NOTICES.md` to `text eol=lf` so Windows Git checkouts preserve exact LF bytes and verbatim SHA-256 compliance tests pass reliably across OSes.
+- **Regression tests (`tests/test_v080_ai_workflow.py`, `tests/test_v060_release_compliance.py`)**:
+  - Added dedicated regressions for trailing-52-char `sha256` corruption, `sha256` vs. `sha256_12` contradictions (with and without `--recman-root`), malformed digests, 12-column backward compatibility, dual-manuscript A/B scoping isolation, and `.gitattributes` LF rules.
+
+## [0.8.0] - 2026-12-27
+
+### Added — Subtraction-First Focus on Real AI-Assisted Writing Risks (Zero-CSV Workflow, Honest Citation Coverage & Lightweight `recman` Bridge)
+- **High-Risk Focus Mode & `ai_draft` Profile (`profiles.py`, `config.py`, `rules.py`, `reporters.py`, `cli.py`)**:
+  - Added `--focus full|ai_risks` (and `focus` in `paperrigor.toml`) plus the 8th built-in profile **`ai_draft`**. Under `ai_risks` focus, 13 explicitly allowlisted surface-polish rules (`ABS-002/003/004`, `CLM-003`, `FIG-001/002`, `INT-001/002`, `PRV-002`, `BIB-007/009/010`, `RDG-006`) are folded into `metrics["folded_surface_findings"]` (never silently discarded) so researchers and agents see real citation, epistemic-shift, consistency, and evidence risks first.
+- **Honest Citation Verification Coverage & Light Tone-Shift Auditing (`registry.py`, `reading.py`)**:
+  - Added **`BIB-017`** (`P2`, blind-spot notice — never P0 fake literature) for DOI-eligible `@article`/`@inproceedings` entries lacking a DOI during `--verify-online`, while cleanly exempting non-DOI types (`@book`, `@incollection`, `@phdthesis`, `@mastersthesis`, `@techreport`, `@manual`, `@misc`, `@unpublished`, `@software`, `@online`, plus `submitted`/`in prep` notices) as `SKIPPED_NON_DOI_TYPE` with zero findings.
+  - Added structured **`verification_coverage`** (`verified`, `doi_eligible_entries`, `missing_doi_blind_spot`, `unverified_network`, `skipped_non_doi_type`, `coverage_ratio`, `all_doi_eligible_verified`, `note`) across `registry.py`, CLI reporters, and MCP `verify_bibtex_online` so partial or unverified runs never render as a blanket `PASS`.
+  - Added 3-column minimal **`citation_strength.csv`** (`citekey,max_strength,source_quote_or_note`), auto-detected by `load_reading_cards` alongside existing Zotero/Obsidian Markdown notes, and upgraded **`CIT-005`** to catch `L3 -> L1` (`P2`) and unhedged `L4/L5 -> L2` (`P1`) tone shifts while preserving negation, hedging, and self-subject (`our study` / `we`) guards.
+- **Zero-CSV Intra-Manuscript Revision Consistency (`consistency.py`, `CON-001`–`CON-003`)**:
+  - Added pure-stdlib cross-section consistency checks requiring **no CSV manifest**: **`CON-001`** (`P0`/`P1`, overall `n=` sample-size drift across Abstract/Methods/Results/Conclusion with subgroup, attrition, prior-work citation, and simulation guards), **`CON-002`** (`P0`, Figure/Table caption-vs-text `n` and `mean ± SD` conflict detection with SI unit conversion and coarser-precision rounding), and **`CON-003`** (`P0`/`P1`, repeated inline `pr:metric=`/`pr:claim=` tag drift and unambiguous Abstract-vs-Results/Conclusion headline metric drift with SI unit conversion and bidirectional coarser-precision rounding).
+- **Zero-CSV 5-Minute Manual Audit Sheet (L0) & Optional Minimal `metrics.json` (L1) (`data_claims.py`, `cli.py`, `mcp_server.py`)**:
+  - Added **L0 `paperrigor data audit-sheet <manuscript>`** (Markdown, CSV, or JSON; also via MCP `audit_data_claims(mode="audit_sheet")`) to extract high-risk numbers (`n`, `mean ± SD`, percentages/`pp`, `p`-values, SI metrics, ranges) into a 5-minute manual checklist when researchers do not maintain CSV tables.
+  - Added **L1 `metrics.json`** (`paperrigor data init --metrics` / `paperrigor data check --metrics` / `paperrigor check --metrics` / MCP `audit_data_claims(metrics_path=...)`), supporting simple key-value entries bound by `% pr:metric=KEY`, `<!-- pr:metric=KEY -->`, or `manuscript_anchor` alongside full L2 `data_claims.csv`.
+- **Lightweight Decoupled `recman` Evidence Bridge (`bridge.py`, `BRG-001`–`BRG-004`, `docs/RECMAN_BRIDGE_CONTRACT.md`)**:
+  - Added read-only verification of `recman v0.6+` 12-column `evidence_bridge.csv` snapshots (`paperrigor bridge check` and `paperrigor check --recman-bridge`) without ever importing or invoking `recman.py`.
+  - Enforces explicit join keys (`recman:<id>` / `claim_id` / `file:<rel_path>` / `data_claims.csv` `source_file` / `% pr:recman=<ID>` / `cite_keys`), explicit manuscript scoping (`--bridge-scope auto|manuscript|project`, preventing cross-paper false positives), snapshot freshness checks (`exported_at_utc` or mtime vs. manuscript mtime and `--bridge-max-age-hours`), cycle-safe multi-hop `superseded_by` resolution, and optional workspace-confined read-only `--recman-root` SHA-256 live hash checks (`BRG-001`–`BRG-004`). Also hardened `EVD-006` against empty `recman:` tokens.
+- **Synthetic AI-Revision Benchmark Example & Concise Agent Skill (`examples/ai_draft_revision/`, `skills/paperrigor/SKILL.md`, `tests/test_v080_ai_workflow.py`)**:
+  - Added 100% synthetic `examples/ai_draft_revision/` demonstrating normal clean vs. multi-round AI-revised drafts, 3-column `citation_strength.csv`, L1 `metrics.json`, mixed-type `references.bib`, and scoped `evidence_bridge.csv`.
+  - Streamlined `skills/paperrigor/SKILL.md` (byte-identical with `.agents/skills/paperrigor/SKILL.md`, shorter than v0.7.1) while keeping exact **18 MCP tools** (`17` local `openWorldHint: false`, `1` opt-in online `verify_bibtex_online`), **72 cataloged rules**, and **8 profiles**.
+
+### Explicitly Not Added (Subtraction Discipline)
+- **No handwritten `.xlsx` parser**: researchers without CSVs use L0 `data audit-sheet` or L1 `metrics.json`, keeping zero third-party dependencies and zero fragile OOXML parsing.
+- **No fuzzy title-based online BibTeX verifier**: missing DOIs on `@article`/`@inproceedings` are reported honestly as `BIB-017` (`P2` blind spot) inside `verification_coverage` rather than fuzzy-matched or mislabeled as fake literature.
+- **No MCP tool sprawl**: retained the exact 18-tool MCP surface by folding L0/L1 and bridge capabilities cleanly into existing `audit_data_claims`, `scaffold_data_claims`, and `audit_manuscript` parameters.
+
 ## [0.7.1] - 2026-12-27
 
 ### Fixed — Quantitative Claim Auditor Input-Boundary Hardening (`data_claims.py`)

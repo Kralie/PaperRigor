@@ -2080,3 +2080,847 @@ def audit_data_claims(
         },
         executed_rules=executed_rules,
     )
+
+
+# ---------------------------------------------------------------------------
+# L0 Zero-CSV 5-Minute Manual Data Audit Sheet (No CSV required)
+# ---------------------------------------------------------------------------
+
+_AUDIT_SHEET_SKIP_SECTIONS = {
+    "references",
+    "bibliography",
+    "acknowledgments",
+    "acknowledgements",
+    "funding",
+    "author contributions",
+    "conflict of interest",
+    "competing interests",
+}
+
+_AUDIT_NOISE_PREFIX_RE = re.compile(
+    r"(?:fig(?:ure)?\.?|table|tab\.?|eq(?:uation)?\.?|sec(?:tion)?\.?|chap(?:ter)?\.?|"
+    r"algorithm|alg\.?|step|phase|layer|stage|panel|model|version|v|"
+    r"图|表|式|公式|第|章|节|步骤|阶段|版本)\s*[\(\[]?\s*$",
+    re.IGNORECASE,
+)
+_AUDIT_ALPHA_PVAL_RE = re.compile(
+    r"(?:\balpha\s*=\s*0\.0[15]\b|\bα\s*=\s*0\.0[15]\b)",
+    re.IGNORECASE,
+)
+_AUDIT_YEAR_RE = re.compile(r"^(?:19\d{2}|20\d{2})$")
+_AUDIT_CIT_BRACKET_RE = re.compile(r"\[\s*\d+(?:\s*[-–,]\s*\d+)*\s*\]")
+_AUDIT_VERSION_RE = re.compile(r"\bv?\d+\.\d+\.\d+\b", re.IGNORECASE)
+
+_AUDIT_MEAN_SD_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(-?\d+(?:\.\d+)?)\s*(?:±|\+/-|\\pm)\s*(\d+(?:\.\d+)?)"
+    r"(?:\s*(mV/\(m/s\)|m/s|s\^-1|°C|℃|km|nm|µm|μm|um|mm|cm|ms|µs|μs|us|min|kHz|MHz|GHz|Hz|"
+    r"mV|µA|μA|uA|mA|mW|kPa|MPa|GPa|Pa|mg|kg|mol|mM|µM|μM|uM|nM|dB|eV|ppm|ppb|%|K|m|s|h|V|A|W|g)(?![A-Za-z0-9_]))?",
+    re.IGNORECASE,
+)
+_AUDIT_MEDIAN_IQR_RE = re.compile(
+    r"\b(?:median|中位数)\s*(?:=|:|of|was|is|为)?\s*(-?\d+(?:\.\d+)?)\s*"
+    r"(?:\(|\[)\s*(?:IQR\s*[:=]?\s*)?(-?\d+(?:\.\d+)?)\s*(?:[-–—~]|to|,)\s*(-?\d+(?:\.\d+)?)\s*(?:\)|\])",
+    re.IGNORECASE,
+)
+_AUDIT_SAMPLE_N_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:[nN]\s*=\s*(-?\d+)|"
+    r"(?:样本量|样本数|共纳入|纳入|共包含|测试了)\s*(?:为|共)?\s*(\d+)\s*(?:个|例|组|份|名|只|次|批|台)?)",
+)
+_AUDIT_PVAL_RE = re.compile(
+    r"(?<![A-Za-z0-9_])p\s*(?:<=|>=|<|>|=|≤|≥)\s*(?:0?\.\d+(?:[eE][-−+]?\d+)?|10\s*\^\s*\{?-?\d+\}?)",
+    re.IGNORECASE,
+)
+_AUDIT_PCT_RE = re.compile(
+    r"(?<![A-Za-z0-9_])([+-]?\d+(?:\.\d+)?)\s*(?:%|percentage\s+points?\b|pp\b)(?:\s*\(\s*\d+\s*/\s*\d+\s*\))?",
+    re.IGNORECASE,
+)
+_AUDIT_FOLD_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(\d+(?:\.\d+)?)\s*(?:×|-?fold\b|x\s+(?:higher|lower|faster|slower|larger|smaller|improvement|gain|reduction)|倍)",
+    re.IGNORECASE,
+)
+_AUDIT_UNIT_METRIC_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(-?\d+(?:\.\d+)?)\s*"
+    r"(mV/\(m/s\)|m/s|°C|℃|nm|µm|μm|um|mm|cm|km|ms|µs|μs|us|kHz|MHz|GHz|Hz|mV|µA|μA|uA|mA|mW|kPa|MPa|GPa|Pa|"
+    r"mg|kg|mM|µM|μM|uM|nM|dB|eV|ppm|ppb)(?![A-Za-z0-9_])"
+)
+_AUDIT_RANGE_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(-?\d+(?:\.\d+)?)\s*(?:--|–|—|\bto\b)\s*(-?\d+(?:\.\d+)?)\s*"
+    r"(m/s|°C|℃|km|nm|µm|μm|um|mm|cm|ms|µs|μs|us|min|kHz|MHz|GHz|Hz|mV|mA|mW|kPa|MPa|GPa|Pa|mg|kg|dB|%|K|m|s|h|V|A|W|g)(?![A-Za-z0-9_])",
+    re.IGNORECASE,
+)
+
+
+def _section_for_line(ms: ParsedManuscript, file: str, line_no: int) -> str:
+    if ms.abstract_start_line and ms.abstract_lines:
+        abs_lines = {(sl.file, sl.line_no) for sl in ms.abstract_lines}
+        if (file, line_no) in abs_lines:
+            return "Abstract"
+    matches = [sec for sec in ms.sections if sec.file == file and sec.start_line <= line_no <= sec.end_line]
+    if matches:
+        best = max(matches, key=lambda s: (s.level, s.start_line, -(s.end_line - s.start_line)))
+        return best.title
+    return "Body"
+
+
+def _is_noise_context(text: str, start: int, end: int, raw_val: str) -> bool:
+    prefix = text[max(0, start - 24) : start]
+    if _AUDIT_NOISE_PREFIX_RE.search(prefix):
+        return True
+    if _AUDIT_YEAR_RE.fullmatch(raw_val.strip()):
+        return True
+    # Inside numeric citation bracket [12] or version string v1.2.3
+    for m in _AUDIT_CIT_BRACKET_RE.finditer(text):
+        if m.start() <= start and end <= m.end():
+            return True
+    for m in _AUDIT_VERSION_RE.finditer(text):
+        if m.start() <= start and end <= m.end():
+            return True
+    for m in _AUDIT_ALPHA_PVAL_RE.finditer(text):
+        if m.start() <= start and end <= m.end():
+            return True
+    return False
+
+
+def build_data_audit_sheet(ms: ParsedManuscript, *, target_name: str = "") -> dict[str, Any]:
+    """Extract high-risk quantitative claims into a zero-CSV 5-minute manual audit checklist (L0)."""
+    items: list[dict[str, Any]] = []
+    by_category: dict[str, int] = {}
+    filtered_noise = 0
+    seen_spans: set[tuple[str, int, str, str]] = set()
+
+    extractors: list[tuple[str, re.Pattern[str]]] = [
+        ("mean_sd", _AUDIT_MEAN_SD_RE),
+        ("median_iqr", _AUDIT_MEDIAN_IQR_RE),
+        ("sample_size", _AUDIT_SAMPLE_N_RE),
+        ("p_value", _AUDIT_PVAL_RE),
+        ("range", _AUDIT_RANGE_RE),
+        ("percentage", _AUDIT_PCT_RE),
+        ("comparison_fold", _AUDIT_FOLD_RE),
+        ("metric_with_unit", _AUDIT_UNIT_METRIC_RE),
+    ]
+
+    for sl in ms.lines:
+        if sl.in_code or sl.in_math:
+            continue
+        text = sl.text.strip()
+        if not text or not re.search(r"\d", text):
+            continue
+        sec_title = _section_for_line(ms, sl.file, sl.line_no)
+        if sec_title.strip().lower() in _AUDIT_SHEET_SKIP_SECTIONS:
+            continue
+        # Strip inline markdown/latex links and citation keys before scanning
+        clean_text = re.sub(r"\\cite[a-z]*\*?(?:\[[^\]]*\])*\{[^}]+\}", " ", text)
+        clean_text = re.sub(r"\[@[A-Za-z0-9_:\-\.;\s]+\]", " ", clean_text)
+
+        occupied: list[tuple[int, int]] = []
+        for cat, pat in extractors:
+            for m in pat.finditer(clean_text):
+                s, e = m.start(), m.end()
+                if any(not (e <= os_ or s >= oe_) for os_, oe_ in occupied):
+                    continue
+                val_txt = m.group(0).strip()
+                if _is_noise_context(clean_text, s, e, val_txt):
+                    filtered_noise += 1
+                    continue
+                sig = (sl.file, sl.line_no, cat, val_txt)
+                if sig in seen_spans:
+                    continue
+                seen_spans.add(sig)
+                occupied.append((s, e))
+                by_category[cat] = by_category.get(cat, 0) + 1
+                items.append(
+                    {
+                        "item_id": f"NUM-{len(items) + 1:03d}",
+                        "section": sec_title,
+                        "file": sl.file,
+                        "line": sl.line_no,
+                        "category": cat,
+                        "value_text": val_txt,
+                        "excerpt": text[:160],
+                        "verified_source": "",
+                        "status": "UNCHECKED",
+                    }
+                )
+
+    return {
+        "tool": "PaperRigor",
+        "mode": "data_audit_sheet_L0",
+        "target": target_name or ms.path,
+        "total_items": len(items),
+        "filtered_noise_count": filtered_noise,
+        "by_category": by_category,
+        "items": items,
+        "note": (
+            "Zero-CSV L0 checklist: verify each extracted number manually against your Excel/Origin/Prism/notebook "
+            "source before submission. All items start UNCHECKED."
+        ),
+    }
+
+
+def render_data_audit_sheet(sheet: dict[str, Any], fmt: str = "markdown") -> str:
+    """Render an L0 data audit sheet as Markdown checklist, CSV, or JSON."""
+    norm = fmt.strip().lower()
+    if norm == "json":
+        return json.dumps(sheet, indent=2, ensure_ascii=False)
+    if norm == "csv":
+        buf = io.StringIO()
+        cols = ["item_id", "section", "file", "line", "category", "value_text", "excerpt", "verified_source", "status"]
+        writer = csv.DictWriter(buf, fieldnames=cols)
+        writer.writeheader()
+        for it in sheet.get("items", []):
+            writer.writerow({c: it.get(c, "") for c in cols})
+        return buf.getvalue()
+
+    lines = [
+        f"# Data Audit Checklist (L0 Zero-CSV) — {sheet.get('target', '')}",
+        "",
+        f"- **Extracted quantitative items**: {sheet.get('total_items', 0)} (filtered noise: {sheet.get('filtered_noise_count', 0)})",
+        f"- **Categories**: {', '.join(f'{k}={v}' for k, v in sorted((sheet.get('by_category') or {}).items())) or 'none'}",
+        "- **How to use (5-min check)**: Open your Excel/Origin/Prism/notebook results alongside this sheet and tick `[x]` only after confirming each value, unit, and sample size.",
+        "",
+    ]
+    items = sheet.get("items") or []
+    if not items:
+        lines.append("_No high-risk quantitative claims were extracted from this manuscript._")
+        return "\n".join(lines) + "\n"
+
+    lines.append("| Check | ID | Location | Section | Category | Value | Context |")
+    lines.append("| :---: | :--- | :--- | :--- | :--- | :--- | :--- |")
+    for it in items:
+        loc = f"{Path(str(it.get('file', ''))).name}:{it.get('line', 0)}"
+        val = str(it.get("value_text", "")).replace("|", "\\|")
+        sec = str(it.get("section", "")).replace("|", "\\|")
+        exc = str(it.get("excerpt", ""))[:90].replace("|", "\\|").replace("\n", " ")
+        lines.append(f"| [ ] | {it['item_id']} | `{loc}` | {sec} | {it['category']} | `{val}` | {exc} |")
+    lines.append("")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# L1 Minimal metrics.json Verification (Zero-CSV structured scalar/metric check)
+# ---------------------------------------------------------------------------
+
+_METRIC_TAG_RE = re.compile(
+    r"(?:%|<!--)\s*(?:pr|paperrigor):metric\s*=\s*([A-Za-z0-9_.\-,\s]+?)(?:-->|$)"
+)
+_STRIP_METRIC_MD_RE = re.compile(r"<!--\s*(?:pr|paperrigor):metric\s*=[^>]*-->")
+_STRIP_METRIC_TEX_RE = re.compile(r"%\s*(?:pr|paperrigor):metric\s*=.*$")
+
+
+@dataclass
+class MetricSpec:
+    """A single expected metric entry from a minimal L1 `metrics.json` file."""
+
+    key: str
+    op: str  # count | value | mean_sd | median_iqr | range | pct
+    value: Decimal | None = None
+    sd: Decimal | None = None
+    q1: Decimal | None = None
+    q3: Decimal | None = None
+    min_val: Decimal | None = None
+    max_val: Decimal | None = None
+    unit: str = ""
+    rounding_mode: str = "standard"
+    manuscript_anchor: str = ""
+    manuscript_pattern: str = ""
+    note: str = ""
+
+
+def _dec_or_none(raw: Any, field_name: str, key: str) -> Decimal | None:
+    if raw is None or raw == "":
+        return None
+    try:
+        d = Decimal(str(raw).strip())
+    except InvalidOperation as exc:
+        raise ValueError(f"Metric '{key}' field '{field_name}' is not a valid number: {raw!r}") from exc
+    if not d.is_finite():
+        raise ValueError(f"Metric '{key}' field '{field_name}' must be finite: {raw!r}")
+    return d
+
+
+def parse_metrics_json_text(text: str) -> dict[str, MetricSpec]:
+    """Parse an L1 minimal `metrics.json` document into MetricSpec entries."""
+    raw = json.loads(text.lstrip("\ufeff"))
+    if not isinstance(raw, dict):
+        raise ValueError("metrics.json must be a JSON object mapping metric keys to values or spec objects.")
+    root = raw.get("metrics") if isinstance(raw.get("metrics"), dict) and len(raw) <= 3 else raw
+    if not isinstance(root, dict):
+        raise ValueError("metrics.json 'metrics' field must be a JSON object.")
+
+    specs: dict[str, MetricSpec] = {}
+    for k, v in root.items():
+        key = str(k).strip()
+        if not key or key.startswith("_") or key in {"schema_version", "description", "notes"}:
+            continue
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            d = _dec_or_none(v, "value", key)
+            op = "count" if isinstance(v, int) and key.lower().startswith(("n_", "sample_", "count_")) or key.lower() in {"n", "sample_n", "total_n"} else "value"
+            specs[key] = MetricSpec(key=key, op=op, value=d)
+        elif isinstance(v, str):
+            m = re.match(r"^\s*(-?\d+(?:\.\d+)?)\s*(.*)$", v.strip())
+            if not m:
+                raise ValueError(f"Metric '{key}' string shorthand must start with a number, got: {v!r}")
+            d = _dec_or_none(m.group(1), "value", key)
+            u = m.group(2).strip()
+            op = "pct" if u == "%" else "value"
+            specs[key] = MetricSpec(key=key, op=op, value=d, unit=u)
+        elif isinstance(v, dict):
+            op = str(v.get("op", "")).strip().lower()
+            val = _dec_or_none(v.get("value", v.get("mean", v.get("median"))), "value", key)
+            sd = _dec_or_none(v.get("sd"), "sd", key)
+            q1 = _dec_or_none(v.get("q1"), "q1", key)
+            q3 = _dec_or_none(v.get("q3"), "q3", key)
+            mn = _dec_or_none(v.get("min"), "min", key)
+            mx = _dec_or_none(v.get("max"), "max", key)
+            unit = str(v.get("unit", "")).strip()
+            if not op:
+                if sd is not None:
+                    op = "mean_sd"
+                elif q1 is not None and q3 is not None:
+                    op = "median_iqr"
+                elif mn is not None and mx is not None:
+                    op = "range"
+                elif unit == "%":
+                    op = "pct"
+                else:
+                    op = "value"
+            if op not in {"count", "value", "mean_sd", "median_iqr", "range", "pct"}:
+                raise ValueError(
+                    f"Metric '{key}' has unsupported op '{op}'. Choose from: count, value, mean_sd, median_iqr, range, pct."
+                )
+            rmode_raw = str(v.get("rounding_mode", v.get("rounding", "standard"))).strip().lower() or "standard"
+            rmode = "standard" if rmode_raw in {"half_up_or_even", "exact"} else rmode_raw
+            if rmode not in VALID_ROUNDING_MODES:
+                raise ValueError(f"Metric '{key}' has invalid rounding_mode '{rmode}'.")
+            specs[key] = MetricSpec(
+                key=key,
+                op=op,
+                value=val,
+                sd=sd,
+                q1=q1,
+                q3=q3,
+                min_val=mn,
+                max_val=mx,
+                unit=unit,
+                rounding_mode=rmode,
+                manuscript_anchor=str(v.get("manuscript_anchor", "")).strip(),
+                manuscript_pattern=str(v.get("manuscript_pattern", "")).strip(),
+                note=str(v.get("note", "")).strip(),
+            )
+        else:
+            raise ValueError(f"Metric '{key}' must be a number, string, or JSON object, got {type(v).__name__}.")
+    return specs
+
+
+def load_metrics_json(path: str | Path) -> dict[str, MetricSpec]:
+    p = Path(path)
+    if not p.exists():
+        raise FileNotFoundError(f"Metrics JSON file not found: {p}")
+    if p.is_dir():
+        raise ValueError(f"Metrics JSON path is a directory, not a file: {p}")
+    return parse_metrics_json_text(p.read_text(encoding="utf-8-sig", errors="replace"))
+
+
+def write_starter_metrics_json(path: str | Path) -> None:
+    """Write a starter minimal L1 metrics.json file for zero-CSV quantitative checks."""
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    starter = {
+        "schema_version": "paperrigor.metrics.v1",
+        "metrics": {
+            "sample_n": {"op": "count", "value": 24, "note": "Total enrolled samples (tag with <!-- pr:metric=sample_n -->)"},
+            "sensitivity": {"op": "mean_sd", "value": 4.21, "sd": 0.08, "unit": "mV/(m/s)", "note": "Mean +/- SD"},
+            "pass_rate": {"op": "pct", "value": 87.5, "unit": "%", "note": "Yield percentage"},
+            "response_time": {"op": "value", "value": 12.4, "unit": "ms", "note": "Median 10-90% rise time"},
+        },
+    }
+    p.write_text(json.dumps(starter, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def _line_metric_tags(raw_line: str) -> list[str]:
+    tags: list[str] = []
+    for m in _METRIC_TAG_RE.finditer(raw_line):
+        for tok in re.split(r"[,\s]+", m.group(1).strip()):
+            if tok and tok not in tags:
+                tags.append(tok)
+    return tags
+
+
+_STRIP_ANY_PR_TAG_RE = re.compile(
+    r"<!--\s*(?:pr|paperrigor):(?:metric|claim|recman)\s*=.*?-->|%\s*(?:pr|paperrigor):(?:metric|claim|recman)\s*=.*$"
+)
+
+
+def _extract_metric_tag_segments(raw_line: str, metric_key: str) -> list[str]:
+    """Isolate local sentence/segment(s) bound to `pr:metric=<metric_key>` on raw_line."""
+    matches = list(_METRIC_TAG_RE.finditer(raw_line))
+    if not matches:
+        return []
+    segments: list[str] = []
+    for idx, m in enumerate(matches):
+        toks = [t for t in re.split(r"[,\s]+", m.group(1).strip()) if t]
+        if metric_key not in toks:
+            continue
+        is_md_comment = m.group(0).lstrip().startswith("<!--")
+        next_start = matches[idx + 1].start() if idx + 1 < len(matches) else len(raw_line)
+        after_slice = raw_line[m.end() : next_start]
+        close_m = re.search(r"<!--\s*/(?:pr|paperrigor):metric\s*-->", after_slice) if is_md_comment else None
+        if close_m is not None:
+            enclosed = _STRIP_ANY_PR_TAG_RE.sub("", after_slice[: close_m.start()]).strip()
+            if enclosed:
+                segments.append(enclosed)
+                continue
+        prev_end = matches[idx - 1].end() if idx > 0 else 0
+        raw_before = raw_line[prev_end : m.start()]
+        raw_before = re.sub(r"<!--\s*/(?:pr|paperrigor):(?:metric|claim|recman|evidence)\s*-->", "", raw_before)
+        cleaned = _STRIP_ANY_PR_TAG_RE.sub("", raw_before).strip()
+        if not cleaned:
+            cleaned = _STRIP_ANY_PR_TAG_RE.sub(
+                "", re.sub(r"<!--\s*/(?:pr|paperrigor):(?:metric|claim|recman|evidence)\s*-->", "", after_slice)
+            ).strip()
+        if is_md_comment and cleaned:
+            sentences = [s.strip() for s in re.split(r"(?<=[.!?。！？])\s+", cleaned) if s.strip()]
+            if len(sentences) > 1:
+                for sent in reversed(sentences):
+                    if re.search(r"\d", sent):
+                        cleaned = sent
+                        break
+        segments.append(cleaned)
+    return segments
+
+
+def audit_metrics_json(
+    specs: dict[str, MetricSpec],
+    manuscript: ParsedManuscript,
+    *,
+    target_name: str = "<metrics.json>",
+    disabled_rules: set[str] | list[str] | None = None,
+) -> AuditReport:
+    """Verify minimal L1 `metrics.json` entries bound to a manuscript via `pr:metric=KEY` tags or anchors."""
+    disabled = set(disabled_rules or ())
+    findings: list[Finding] = []
+    verifications: list[dict[str, Any]] = []
+    passed = 0
+    failed = 0
+    abstained = 0
+
+    # Index all pr:metric=KEY occurrences in the manuscript
+    tag_lines_by_key: dict[str, list[SourceLine]] = {}
+    for sl in manuscript.lines:
+        if sl.in_code:
+            continue
+        for k in _line_metric_tags(sl.raw_text):
+            if k not in specs:
+                failed += 1
+                findings.append(
+                    Finding(
+                        rule_id="DAT-001",
+                        severity=Severity.P0,
+                        category="Quantitative Source Verification",
+                        message=f"Manuscript tag 'pr:metric={k}' is not defined in '{target_name}'.",
+                        file=sl.file,
+                        line=sl.line_no,
+                        excerpt=sl.text[:140],
+                        suggestion=f"Add '{k}' to {target_name} or fix the metric key spelling.",
+                        reference="PaperRigor L1 Minimal metrics.json Contract (DAT-001)",
+                    )
+                )
+            else:
+                tag_lines_by_key.setdefault(k, []).append(sl)
+
+    for key, spec in specs.items():
+        bound_lines = tag_lines_by_key.get(key, [])
+        bindings: list[tuple[SourceLine, str, str]] = []
+        if bound_lines:
+            for sl in bound_lines:
+                segments = _extract_metric_tag_segments(sl.raw_text, key)
+                if not segments:
+                    fallback = _STRIP_ANY_PR_TAG_RE.sub("", sl.text).strip()
+                    segments = [fallback]
+                for seg in segments:
+                    span = (
+                        _extract_clause_around_anchor(seg, spec.manuscript_anchor)
+                        if spec.manuscript_anchor and spec.manuscript_anchor in seg
+                        else seg
+                    )
+                    bindings.append((sl, span, "metric_tag"))
+        elif spec.manuscript_anchor:
+            hits = [sl for sl in manuscript.lines if not sl.in_code and spec.manuscript_anchor in sl.text]
+            if not hits:
+                abstained += 1
+                findings.append(
+                    Finding(
+                        rule_id="DAT-005",
+                        severity=Severity.P1,
+                        category="Quantitative Source Verification",
+                        message=f"Metric '{key}' manuscript_anchor '{spec.manuscript_anchor}' was not found.",
+                        file=target_name,
+                        line=1,
+                        suggestion=f"Update manuscript_anchor or add '<!-- pr:metric={key} -->' / '% pr:metric={key}'.",
+                    )
+                )
+                continue
+            if len(hits) > 1:
+                abstained += 1
+                findings.append(
+                    Finding(
+                        rule_id="DAT-005",
+                        severity=Severity.P2,
+                        category="Quantitative Source Verification",
+                        message=f"Metric '{key}' manuscript_anchor '{spec.manuscript_anchor}' matched {len(hits)} lines; abstained.",
+                        file=target_name,
+                        line=1,
+                        suggestion=f"Tighten manuscript_anchor or use explicit 'pr:metric={key}' inline tags.",
+                    )
+                )
+                continue
+            sl = hits[0]
+            bindings.append((sl, _extract_clause_around_anchor(sl.text, spec.manuscript_anchor), "metric_anchor"))
+        else:
+            findings.append(
+                Finding(
+                    rule_id="DAT-006",
+                    severity=Severity.P1,
+                    category="Quantitative Source Verification",
+                    message=f"Metric '{key}' in '{target_name}' is not bound to any manuscript tag or anchor; not verified.",
+                    file=target_name,
+                    line=1,
+                    suggestion=f"Tag the manuscript sentence with '<!-- pr:metric={key} -->' or '% pr:metric={key}'.",
+                )
+            )
+            continue
+
+        for sl, span, bkind in bindings:
+            try:
+                st, cands = extract_typed_from_span(
+                    span,
+                    spec.op,
+                    expected_unit=spec.unit,
+                    custom_pattern=spec.manuscript_pattern,
+                )
+            except ValueError as exc:
+                failed += 1
+                findings.append(
+                    Finding(
+                        rule_id="DAT-002",
+                        severity=Severity.P0,
+                        category="Quantitative Source Verification",
+                        message=f"Metric '{key}' manuscript_pattern error: {exc}",
+                        file=target_name,
+                        line=1,
+                        suggestion="Fix manuscript_pattern in metrics.json.",
+                    )
+                )
+                continue
+
+            if st != "ok":
+                if (
+                    spec.op == "pct"
+                    and st == "none"
+                    and re.search(r"(?<![A-Za-z0-9_])\d+(?:\.\d+)?\s*(?:pp|percentage\s+points?)\b", span, re.I)
+                ):
+                    failed += 1
+                    findings.append(
+                        Finding(
+                            rule_id="DAT-003",
+                            severity=Severity.P0,
+                            category="Quantitative Source Verification",
+                            message=(
+                                f"Metric '{key}' unit mismatch on {sl.file}:{sl.line_no}: "
+                                "manuscript reports percentage points ('pp') instead of percent ('%')."
+                            ),
+                            file=sl.file,
+                            line=sl.line_no,
+                            excerpt=span[:140],
+                            suggestion="Use '%' for relative percentages or 'pp' consistently with the metric definition.",
+                        )
+                    )
+                    continue
+                abstained += 1
+                sev = Severity.P1 if st == "none" else Severity.P2
+                findings.append(
+                    Finding(
+                        rule_id="DAT-005",
+                        severity=sev,
+                        category="Quantitative Source Verification",
+                        message=(
+                            f"Metric '{key}' ({bkind}) on {sl.file}:{sl.line_no} could not extract a unique "
+                            f"'{spec.op}' value (status={st}, candidates={len(cands)}); abstained."
+                        ),
+                        file=sl.file,
+                        line=sl.line_no,
+                        excerpt=span[:140],
+                        suggestion="Place the tag on the clause containing the metric or set manuscript_anchor/manuscript_pattern.",
+                    )
+                )
+                continue
+
+            cand = cands[0]
+            dst_unit = cand.get("unit") or spec.unit
+            src_unit = spec.unit
+
+            if spec.op == "count":
+                if spec.value is None:
+                    failed += 1
+                    findings.append(
+                        Finding(
+                            rule_id="DAT-002",
+                            severity=Severity.P0,
+                            category="Quantitative Source Verification",
+                            message=f"Metric '{key}' (op='count') is missing 'value' in '{target_name}'.",
+                            file=target_name,
+                            line=1,
+                        )
+                    )
+                    continue
+                ok, info = check_rounding_match(
+                    spec.value, cand["value"], is_integer_exact=True, rounding_mode=spec.rounding_mode
+                )
+                if ok:
+                    passed += 1
+                    verifications.append({"metric": key, "status": "PASS", "location": f"{sl.file}:{sl.line_no}", "detail": f"n={cand['value']}"})
+                else:
+                    failed += 1
+                    findings.append(
+                        Finding(
+                            rule_id="DAT-004",
+                            severity=Severity.P0,
+                            category="Quantitative Source Verification",
+                            message=f"Metric '{key}' count mismatch on {sl.file}:{sl.line_no}: manuscript reports {cand['value']}, metrics.json specifies {int(spec.value)} ({info}).",
+                            file=sl.file,
+                            line=sl.line_no,
+                            excerpt=span[:140],
+                            suggestion=f"Reconcile reported count ({cand['value']}) with '{target_name}' ({int(spec.value)}).",
+                        )
+                    )
+            elif spec.op == "mean_sd":
+                if spec.value is None or spec.sd is None or "mean" not in cand or "sd" not in cand:
+                    failed += 1
+                    findings.append(
+                        Finding(
+                            rule_id="DAT-002",
+                            severity=Severity.P0,
+                            category="Quantitative Source Verification",
+                            message=f"Metric '{key}' (op='mean_sd') requires 'value' and 'sd' in metrics.json and mean +/- SD in text.",
+                            file=sl.file,
+                            line=sl.line_no,
+                        )
+                    )
+                    continue
+                cm, e1 = convert_unit(spec.value, src_unit, dst_unit, is_difference=False)
+                cs, e2 = convert_unit(spec.sd, src_unit, dst_unit, is_difference=True)
+                if e1 or e2 or cm is None or cs is None:
+                    failed += 1
+                    findings.append(
+                        Finding(
+                            rule_id="DAT-003",
+                            severity=Severity.P0,
+                            category="Quantitative Source Verification",
+                            message=f"Metric '{key}' unit mismatch on {sl.file}:{sl.line_no}: {e1 or e2}",
+                            file=sl.file,
+                            line=sl.line_no,
+                            excerpt=span[:140],
+                        )
+                    )
+                    continue
+                ok_m, info_m = check_rounding_match(cm, cand["mean"], rounding_mode=spec.rounding_mode)
+                ok_s, info_s = check_rounding_match(cs, cand["sd"], rounding_mode=spec.rounding_mode)
+                if ok_m and ok_s:
+                    passed += 1
+                    verifications.append({"metric": key, "status": "PASS", "location": f"{sl.file}:{sl.line_no}", "detail": f"{cand['mean']} +/- {cand['sd']} {dst_unit}".strip()})
+                else:
+                    failed += 1
+                    findings.append(
+                        Finding(
+                            rule_id="DAT-004",
+                            severity=Severity.P0,
+                            category="Quantitative Source Verification",
+                            message=(
+                                f"Metric '{key}' mean +/- SD mismatch on {sl.file}:{sl.line_no}: manuscript reports "
+                                f"{cand['mean']} +/- {cand['sd']} {dst_unit}, metrics.json specifies {cm} +/- {cs} {dst_unit} ({info_m}; {info_s})."
+                            ),
+                            file=sl.file,
+                            line=sl.line_no,
+                            excerpt=span[:140],
+                            suggestion=f"Update manuscript value or re-export '{target_name}'.",
+                        )
+                    )
+            elif spec.op == "range":
+                if spec.min_val is None or spec.max_val is None or "low" not in cand or "high" not in cand:
+                    failed += 1
+                    findings.append(
+                        Finding(
+                            rule_id="DAT-002",
+                            severity=Severity.P0,
+                            category="Quantitative Source Verification",
+                            message=f"Metric '{key}' (op='range') requires 'min' and 'max'.",
+                            file=sl.file,
+                            line=sl.line_no,
+                        )
+                    )
+                    continue
+                cmin, e1 = convert_unit(spec.min_val, src_unit, dst_unit, is_difference=False)
+                cmax, e2 = convert_unit(spec.max_val, src_unit, dst_unit, is_difference=False)
+                if e1 or e2 or cmin is None or cmax is None:
+                    failed += 1
+                    findings.append(
+                        Finding(
+                            rule_id="DAT-003",
+                            severity=Severity.P0,
+                            category="Quantitative Source Verification",
+                            message=f"Metric '{key}' unit mismatch on {sl.file}:{sl.line_no}: {e1 or e2}",
+                            file=sl.file,
+                            line=sl.line_no,
+                        )
+                    )
+                    continue
+                ok1, _ = check_rounding_match(cmin, cand["low"], rounding_mode=spec.rounding_mode)
+                ok2, _ = check_rounding_match(cmax, cand["high"], rounding_mode=spec.rounding_mode)
+                if ok1 and ok2:
+                    passed += 1
+                    verifications.append({"metric": key, "status": "PASS", "location": f"{sl.file}:{sl.line_no}", "detail": f"{cand['low']}-{cand['high']} {dst_unit}".strip()})
+                else:
+                    failed += 1
+                    findings.append(
+                        Finding(
+                            rule_id="DAT-004",
+                            severity=Severity.P0,
+                            category="Quantitative Source Verification",
+                            message=f"Metric '{key}' range mismatch on {sl.file}:{sl.line_no}: manuscript reports {cand['low']}-{cand['high']}, metrics.json specifies {cmin}-{cmax}.",
+                            file=sl.file,
+                            line=sl.line_no,
+                            excerpt=span[:140],
+                        )
+                    )
+            elif spec.op == "median_iqr":
+                if spec.value is None or spec.q1 is None or spec.q3 is None or not {"median", "q1", "q3"}.issubset(cand):
+                    failed += 1
+                    findings.append(
+                        Finding(
+                            rule_id="DAT-002",
+                            severity=Severity.P0,
+                            category="Quantitative Source Verification",
+                            message=f"Metric '{key}' (op='median_iqr') requires value/median, q1, and q3.",
+                            file=sl.file,
+                            line=sl.line_no,
+                        )
+                    )
+                    continue
+                cmed, e1 = convert_unit(spec.value, src_unit, dst_unit, is_difference=False)
+                cq1, e2 = convert_unit(spec.q1, src_unit, dst_unit, is_difference=False)
+                cq3, e3 = convert_unit(spec.q3, src_unit, dst_unit, is_difference=False)
+                if e1 or e2 or e3 or cmed is None or cq1 is None or cq3 is None:
+                    failed += 1
+                    findings.append(
+                        Finding(
+                            rule_id="DAT-003",
+                            severity=Severity.P0,
+                            category="Quantitative Source Verification",
+                            message=f"Metric '{key}' unit mismatch on {sl.file}:{sl.line_no}: {e1 or e2 or e3}",
+                            file=sl.file,
+                            line=sl.line_no,
+                        )
+                    )
+                    continue
+                ok1, _ = check_rounding_match(cmed, cand["median"], rounding_mode=spec.rounding_mode)
+                ok2, _ = check_rounding_match(cq1, cand["q1"], rounding_mode=spec.rounding_mode)
+                ok3, _ = check_rounding_match(cq3, cand["q3"], rounding_mode=spec.rounding_mode)
+                if ok1 and ok2 and ok3:
+                    passed += 1
+                    verifications.append({"metric": key, "status": "PASS", "location": f"{sl.file}:{sl.line_no}", "detail": f"{cand['median']} [{cand['q1']}-{cand['q3']}]"})
+                else:
+                    failed += 1
+                    findings.append(
+                        Finding(
+                            rule_id="DAT-004",
+                            severity=Severity.P0,
+                            category="Quantitative Source Verification",
+                            message=f"Metric '{key}' median [Q1, Q3] mismatch on {sl.file}:{sl.line_no}: manuscript reports {cand['median']} [{cand['q1']}, {cand['q3']}], metrics.json specifies {cmed} [{cq1}, {cq3}].",
+                            file=sl.file,
+                            line=sl.line_no,
+                            excerpt=span[:140],
+                        )
+                    )
+            else:
+                # pct or scalar value
+                if spec.value is None:
+                    failed += 1
+                    findings.append(
+                        Finding(
+                            rule_id="DAT-002",
+                            severity=Severity.P0,
+                            category="Quantitative Source Verification",
+                            message=f"Metric '{key}' is missing 'value' in '{target_name}'.",
+                            file=target_name,
+                            line=1,
+                        )
+                    )
+                    continue
+                rep_str = cand.get("pct") if spec.op == "pct" else cand.get("value")
+                if not rep_str:
+                    failed += 1
+                    findings.append(
+                        Finding(
+                            rule_id="DAT-002",
+                            severity=Severity.P0,
+                            category="Quantitative Source Verification",
+                            message=f"Metric '{key}' could not extract value from candidate.",
+                            file=sl.file,
+                            line=sl.line_no,
+                        )
+                    )
+                    continue
+                if spec.op == "pct":
+                    conv_v, err_u = spec.value, None
+                else:
+                    conv_v, err_u = convert_unit(spec.value, src_unit, dst_unit, is_difference=False)
+                if err_u or conv_v is None:
+                    failed += 1
+                    findings.append(
+                        Finding(
+                            rule_id="DAT-003",
+                            severity=Severity.P0,
+                            category="Quantitative Source Verification",
+                            message=f"Metric '{key}' unit mismatch on {sl.file}:{sl.line_no}: {err_u}",
+                            file=sl.file,
+                            line=sl.line_no,
+                            excerpt=span[:140],
+                        )
+                    )
+                    continue
+                ok, info = check_rounding_match(conv_v, rep_str, rounding_mode=spec.rounding_mode)
+                if ok:
+                    passed += 1
+                    verifications.append({"metric": key, "status": "PASS", "location": f"{sl.file}:{sl.line_no}", "detail": f"{rep_str} {dst_unit}".strip()})
+                else:
+                    failed += 1
+                    findings.append(
+                        Finding(
+                            rule_id="DAT-004",
+                            severity=Severity.P0,
+                            category="Quantitative Source Verification",
+                            message=f"Metric '{key}' mismatch on {sl.file}:{sl.line_no}: manuscript reports {rep_str} {dst_unit}, metrics.json specifies {conv_v} {dst_unit} ({info}).",
+                            file=sl.file,
+                            line=sl.line_no,
+                            excerpt=span[:140],
+                            suggestion=f"Reconcile reported number with '{target_name}'.",
+                        )
+                    )
+
+    executed_rules = [f"DAT-00{i}" for i in range(1, 7) if f"DAT-00{i}" not in disabled]
+    if disabled:
+        findings = [f for f in findings if f.rule_id not in disabled]
+
+    return AuditReport(
+        target=target_name,
+        profile="metrics_json",
+        findings=findings,
+        metrics={
+            "total_metrics": len(specs),
+            "checks_passed": passed,
+            "checks_failed": failed,
+            "checks_abstained": abstained,
+            "verifications": verifications,
+        },
+        executed_rules=executed_rules,
+    )

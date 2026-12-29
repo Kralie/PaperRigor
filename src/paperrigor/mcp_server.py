@@ -21,18 +21,25 @@ from typing import Any, TextIO
 
 from . import __version__
 from .bibtex import audit_bibtex, format_and_fix_bibtex, parse_bibtex_file, parse_bibtex_text
+from .bridge import RECMAN_BRIDGE_HEADERS, VALID_BRIDGE_SCOPES
 from .checklist import render_checklist_csv, render_checklist_markdown
-from .config import PaperRigorConfig, load_config
+from .config import VALID_FOCUS, PaperRigorConfig, load_config
 from .data_claims import (
     DATA_CLAIMS_HEADERS,
     VALID_DATA_OPS,
     VALID_ROUNDING_MODES,
     audit_data_claims,
+    audit_metrics_json,
+    build_data_audit_sheet,
     load_data_claims,
+    load_metrics_json,
     parse_data_claims_text,
+    parse_metrics_json_text,
+    render_data_audit_sheet,
     render_starter_data_claims_csv,
     scaffold_data_claims_from_source,
     write_starter_data_claims,
+    write_starter_metrics_json,
 )
 from .evidence import (
     LEDGER_HEADERS,
@@ -49,6 +56,7 @@ from .parsers import parse_latex_text, parse_manuscript, parse_markdown_text
 from .phrasebank import PHRASEBANK
 from .profiles import PROFILES
 from .reading import (
+    CITATION_STRENGTH_CSV_HEADERS,
     audit_reading_text,
     decode_academic_text,
     export_cards_to_ledger_csv,
@@ -80,7 +88,23 @@ CANONICAL_SCHEMAS: dict[str, Any] = {
         "source_ref_conventions": [
             "bib:<citekey> (verified against references.bib when provided)",
             "file:<relative/path> (confined inside ledger workspace directory)",
+            "recman:<evidence_id|file_id> (joined against optional recman evidence_bridge.csv)",
             "DOI or dataset accession",
+        ],
+    },
+    "citation_strength_csv": {
+        "headers": list(CITATION_STRENGTH_CSV_HEADERS),
+        "required_columns": ["citekey", "epistemic_level"],
+        "valid_epistemic_levels": ["L1", "L2", "L3", "L4", "L5"],
+        "usage": "Lightweight 3-column alternative to full reading notes for CIT-005 citation tone-shift checks.",
+    },
+    "metrics_json": {
+        "schema_version": "paperrigor.metrics.v1",
+        "supported_ops": ["count", "value", "mean_sd", "median_iqr", "range", "pct"],
+        "binding_conventions": [
+            "Inline comment tags: '% pr:metric=KEY' (LaTeX) or '<!-- pr:metric=KEY -->' (Markdown).",
+            "Optional unique 'manuscript_anchor' and/or 'manuscript_pattern' on metric spec objects.",
+            "Minimal L1 zero-CSV alternative when raw data stays in Excel/Origin/Prism.",
         ],
     },
     "data_claims_csv": {
@@ -94,6 +118,17 @@ CANONICAL_SCHEMAS: dict[str, Any] = {
             "For op='pct', numerator 'filter' is evaluated strictly within the subset matched by 'denominator_filter' (denominator_filter AND filter).",
             "Optional 'reported_value' checks the manifest directly even without a manuscript.",
             "Strictly opt-in: unbound prose numbers are never force-matched; ambiguous spans abstain via DAT-005.",
+        ],
+    },
+    "recman_bridge_csv": {
+        "headers": list(RECMAN_BRIDGE_HEADERS),
+        "optional_columns": ["manuscript_scope", "exported_at_utc"],
+        "valid_scopes": sorted(VALID_BRIDGE_SCOPES),
+        "join_keys": [
+            "evidence_ledger.csv source_ref=recman:<evidence_id|file_id>, claim_id==evidence_id, or file:<rel_path>==rel_path",
+            "data_claims.csv source_file==rel_path",
+            "Manuscript inline tags '% pr:recman=<ID>' or '<!-- pr:recman=<ID> -->'",
+            "Manuscript citations matching cite_keys (filtered by optional manuscript_scope)",
         ],
     },
     "terminology_csv": {
@@ -126,10 +161,12 @@ MCP_TOOLS: list[dict[str, Any]] = [
         "title": "Audit LaTeX or Markdown Manuscript",
         "description": (
             "Audit a LaTeX (.tex) or Markdown (.md) academic manuscript (by file path or inline text) "
-            "against journal/thesis profiles, BibTeX keys, Claim-Evidence Provenance Ledger, "
-            "optional quantitative data_claims.csv (DAT-001..006), terminology CSV, and reading-note "
-            "epistemic alignment (CIT-005). Auto-discovers paperrigor.toml and relative companion files "
-            "unless no_config=true. Runs 100% locally."
+            "against journal/thesis/ai_draft profiles, zero-CSV revision consistency (CON-001..003), "
+            "BibTeX keys, Claim-Evidence Provenance Ledger, optional L1 metrics.json or L2 data_claims.csv "
+            "(DAT-001..006), optional decoupled recman evidence_bridge.csv (BRG-001..004), terminology CSV, "
+            "and reading-note / 3-column citation_strength.csv epistemic alignment (CIT-005). "
+            "Supports focus='ai_risks' to fold low-value surface alerts and always reports verification_coverage. "
+            "Auto-discovers paperrigor.toml and relative companion files unless no_config=true. Runs 100% locally."
         ),
         "annotations": _annotations(read_only=True, open_world=False),
         "inputSchema": {
@@ -138,18 +175,28 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "manuscript_path": {"type": "string", "description": "Path to .tex or .md manuscript file."},
                 "manuscript_text": {"type": "string", "description": "Inline manuscript content (used if manuscript_path is omitted)."},
                 "format": {"type": "string", "enum": ["latex", "markdown"], "description": "Format hint when passing inline manuscript_text."},
-                "profile": {"type": "string", "enum": sorted(PROFILES.keys()), "description": "Journal/thesis profile override (defaults to config profile or 'general')."},
+                "profile": {"type": "string", "enum": sorted(PROFILES.keys()), "description": "Journal/thesis/ai_draft profile override (defaults to config profile or 'general')."},
+                "focus": {"type": "string", "enum": sorted(VALID_FOCUS), "description": "Output focus: 'all' or 'ai_risks' (folds low-value surface alerts into metrics; default for profile='ai_draft')."},
                 "bib_path": {"type": "string", "description": "Optional path to .bib file."},
                 "bib_text": {"type": "string", "description": "Optional inline BibTeX text (used if bib_path is omitted)."},
                 "ledger_path": {"type": "string", "description": "Optional path to canonical evidence_ledger.csv."},
                 "ledger_text": {"type": "string", "description": "Optional inline canonical evidence_ledger.csv text."},
+                "metrics_path": {"type": "string", "description": "Optional path to minimal L1 metrics.json for zero-CSV pr:metric=KEY verification."},
+                "metrics_text": {"type": "string", "description": "Optional inline L1 metrics.json content."},
                 "data_claims_path": {"type": "string", "description": "Optional opt-in path to data_claims.csv for DAT-001..006 quantitative source verification."},
                 "data_claims_text": {"type": "string", "description": "Optional inline data_claims.csv text."},
                 "data_base_dir": {"type": "string", "description": "Optional workspace base directory for resolving relative source_file paths when data_claims_text is passed inline."},
+                "recman_bridge_path": {"type": "string", "description": "Optional path to decoupled recman evidence_bridge.csv snapshot (BRG-001..004)."},
+                "recman_bridge_text": {"type": "string", "description": "Optional inline recman evidence_bridge.csv text."},
+                "recman_root": {"type": "string", "description": "Optional read-only recman workspace root for live SHA-256 verification of joined artifacts."},
+                "recman_bridge_scope": {"type": "string", "enum": sorted(VALID_BRIDGE_SCOPES), "description": "Bridge audit scope: 'auto' (manuscript-scoped when manuscript/ledger present), 'manuscript', or 'project'."},
+                "recman_bridge_max_age_hours": {"type": "number", "description": "Maximum allowed bridge snapshot age in hours before BRG-004 warning (default: 168)."},
                 "terminology_path": {"type": "string", "description": "Optional path to terminology.csv."},
                 "terminology_text": {"type": "string", "description": "Optional inline terminology CSV text."},
-                "reading_notes_path": {"type": "string", "description": "Optional path to reading notes (.md file or directory) for CIT-005."},
-                "reading_notes_text": {"type": "string", "description": "Optional inline reading notes Markdown for CIT-005."},
+                "reading_notes_path": {"type": "string", "description": "Optional path to reading notes (.md file/dir) OR lightweight 3-column citation_strength.csv for CIT-005."},
+                "reading_notes_text": {"type": "string", "description": "Optional inline reading notes Markdown OR 3-column citation_strength.csv text for CIT-005."},
+                "citation_strength_path": {"type": "string", "description": "Alias for reading_notes_path targeting a 3-column citation_strength.csv file (CIT-005)."},
+                "citation_strength_text": {"type": "string", "description": "Alias for reading_notes_text targeting inline 3-column citation_strength.csv content (CIT-005)."},
                 "config_path": {"type": "string", "description": "Optional explicit path to paperrigor.toml or JSON config."},
                 "no_config": {"type": "boolean", "default": False, "description": "Disable paperrigor.toml auto-discovery."},
                 "output_format": {"type": "string", "enum": ["json", "text", "markdown", "html", "sarif"], "default": "json", "description": "Optional formatted report string included as 'rendered_report' when not 'json'."},
@@ -286,8 +333,9 @@ MCP_TOOLS: list[dict[str, Any]] = [
         "description": (
             "EXPLICIT OPT-IN NETWORK TOOL: Verify BibTeX DOIs against public Crossref and OpenAlex "
             "registries to catch hallucinated/invalid DOIs (BIB-013), retracted papers (BIB-014), "
-            "title/year mismatches (BIB-015), and unreachable registries (BIB-016). Runs online rules only "
-            "(use audit_bibtex for local BIB-001..012 hygiene). Transmits ONLY public DOIs, never manuscript prose."
+            "title/year mismatches (BIB-015), unreachable registries (BIB-016), and missing-DOI blind spots "
+            "(BIB-017 P2 on @article/@inproceedings; never flags missing DOI as fake and cleanly skips non-DOI types). "
+            "Always returns verification_coverage. Transmits ONLY public DOIs, never manuscript prose."
         ),
         "annotations": _annotations(read_only=True, open_world=True),
         "inputSchema": {
@@ -345,51 +393,62 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "audit_data_claims",
-        "title": "Audit Quantitative Claims Against Source Tables (Opt-In)",
+        "title": "Audit Quantitative Claims (L0 Audit Sheet / L1 metrics.json / L2 data_claims.csv)",
         "description": (
-            "Opt-in, deterministic quantitative claim-vs-source verifier (DAT-001..006). Recomputes "
-            "sample sizes (n/N/nunique), percentages & fractions, mean +/- SD, median [Q1, Q3], ranges, "
-            "sums, and exact JSON/CSV cells from workspace-confined CSV/TSV/JSON tables and checks "
-            "explicitly bound manuscript spans ('% pr:claim=ID', '<!-- pr:claim=ID -->', or unique "
-            "manuscript_anchor) and/or manifest reported_value using exact Decimal rounding and SI/pp unit checks. "
+            "Three-level deterministic quantitative verification without Excel parsers (DAT-001..006): "
+            "(1) L0 zero-CSV mode='audit_sheet' extracts high-risk numbers (n, mean +/- SD, %, p-values, units) from a manuscript into a 5-min manual checklist (markdown/csv/json); "
+            "(2) L1 minimal metrics_path/metrics_text checks pr:metric=KEY tags against a small metrics.json; "
+            "(3) L2 opt-in data_claims_path/data_claims_text recomputes stats from local CSV/TSV/JSON tables. "
             "Never force-matches unbound numbers; abstains conservatively (DAT-005) on ambiguity. Runs 100% locally."
         ),
         "annotations": _annotations(read_only=True, open_world=False),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "data_claims_path": {"type": "string", "description": "Path to data_claims.csv manifest."},
-                "data_claims_text": {"type": "string", "description": "Inline data_claims.csv content (if data_claims_path omitted)."},
-                "manuscript_path": {"type": "string", "description": "Optional .tex or .md manuscript file to verify bound prose spans."},
+                "mode": {"type": "string", "enum": ["check", "audit_sheet"], "default": "check", "description": "'check' verifies L1 metrics.json or L2 data_claims.csv; 'audit_sheet' generates an L0 zero-CSV 5-min manual checklist from manuscript."},
+                "data_claims_path": {"type": "string", "description": "Path to L2 data_claims.csv manifest."},
+                "data_claims_text": {"type": "string", "description": "Inline L2 data_claims.csv content."},
+                "metrics_path": {"type": "string", "description": "Path to L1 minimal metrics.json file."},
+                "metrics_text": {"type": "string", "description": "Inline L1 minimal metrics.json content."},
+                "manuscript_path": {"type": "string", "description": "Path to .tex or .md manuscript (required for mode='audit_sheet' and L1 metrics.json)."},
                 "manuscript_text": {"type": "string", "description": "Optional inline manuscript text."},
                 "format": {"type": "string", "enum": ["latex", "markdown"], "default": "markdown", "description": "Format hint when passing inline manuscript_text."},
+                "sheet_format": {"type": "string", "enum": ["markdown", "csv", "json"], "default": "markdown", "description": "Rendered format when mode='audit_sheet'."},
                 "base_dir": {"type": "string", "description": "Workspace root for resolving relative source_file paths (defaults to data_claims_path parent or manuscript_path parent)."},
                 "config_path": {"type": "string", "description": "Optional paperrigor.toml path (for disabled_rules)."},
                 "no_config": {"type": "boolean", "default": False},
                 "output_format": {"type": "string", "enum": ["json", "text", "markdown", "html", "sarif"], "default": "json"},
             },
-            "anyOf": [{"required": ["data_claims_path"]}, {"required": ["data_claims_text"]}],
+            "anyOf": [
+                {"required": ["data_claims_path"]},
+                {"required": ["data_claims_text"]},
+                {"required": ["metrics_path"]},
+                {"required": ["metrics_text"]},
+                {"required": ["manuscript_path"]},
+                {"required": ["manuscript_text"]},
+            ],
         },
     },
     {
         "name": "scaffold_data_claims",
-        "title": "Scaffold Quantitative Data Claims Manifest (Opt-In)",
+        "title": "Scaffold Quantitative Data Claims or Minimal metrics.json (Opt-In)",
         "description": (
             "Inspect a local CSV, TSV, or JSON data table and generate a ready-to-bind data_claims.csv "
-            "manifest (count, mean_sd, range, or JSON cell entries), or emit a canonical starter/empty "
-            "template when source_path is omitted. Optionally writes to output_path (refusing overwrite "
+            "manifest, emit a starter/empty data_claims.csv template, or emit a minimal L1 metrics.json "
+            "template when kind='metrics_json'. Optionally writes to output_path (refusing overwrite "
             "unless overwrite=true). Runs 100% locally."
         ),
         "annotations": _annotations(read_only=False, destructive=False, idempotent=True, open_world=False),
         "inputSchema": {
             "type": "object",
             "properties": {
+                "kind": {"type": "string", "enum": ["data_claims_csv", "metrics_json"], "default": "data_claims_csv", "description": "Choose 'data_claims_csv' (L2) or 'metrics_json' (L1 minimal zero-CSV template)."},
                 "source_path": {"type": "string", "description": "Optional path to a local CSV, TSV, or JSON table to inspect and scaffold rows from."},
                 "source_rel": {"type": "string", "default": "", "description": "Relative source_file path to record in data_claims.csv (defaults to basename or relative to output_path)."},
                 "row_filter": {"type": "string", "default": "", "description": "Optional filter expression (e.g., 'status==valid') applied when scaffolding summary rows."},
                 "prefix": {"type": "string", "default": "DAT", "description": "Claim ID prefix (default: DAT)."},
                 "empty": {"type": "boolean", "default": False, "description": "When source_path is omitted, emit only the 13-column header without starter rows."},
-                "output_path": {"type": "string", "description": "Optional path to write data_claims.csv."},
+                "output_path": {"type": "string", "description": "Optional path to write output file."},
                 "overwrite": {"type": "boolean", "default": False, "description": "Allow overwriting an existing output_path."},
             },
         },
@@ -472,17 +531,18 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "list_rules_and_profiles",
-        "title": "List All Audit Rules, Journal Profiles & CSV Schemas",
+        "title": "List All Audit Rules, Journal Profiles & Companion Schemas",
         "description": (
-            "List all built-in PaperRigor audit rules (manuscript, terminology, BibTeX, online, "
-            "evidence ledger, quantitative data claims, reading boundary, rebuttal), all 7 journal/thesis profiles, and "
-            "canonical CSV schemas for evidence_ledger.csv, data_claims.csv, and terminology.csv. Runs 100% locally."
+            "List all 72 built-in PaperRigor audit rules (manuscript, revision consistency CON-001..003, "
+            "terminology, BibTeX, online BIB-013..017, evidence ledger, quantitative data claims / metrics.json, "
+            "recman bridge BRG-001..004, reading boundary, rebuttal), all 8 profiles (including ai_draft), "
+            "and canonical companion schemas. Runs 100% locally."
         ),
         "annotations": _annotations(read_only=True, open_world=False),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "category": {"type": "string", "description": "Optional category or rule-ID prefix filter (e.g., 'BIB', 'DAT', 'RDG', 'Rebuttal')."},
+                "category": {"type": "string", "description": "Optional category or rule-ID prefix filter (e.g., 'BIB', 'CON', 'BRG', 'DAT', 'RDG', 'Rebuttal')."},
                 "include_profiles": {"type": "boolean", "default": True},
                 "include_schemas": {"type": "boolean", "default": True},
             },
@@ -786,11 +846,11 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
             notes_path: str | None = None
             notes_text: str | None = None
-            if args.get("reading_notes_path"):
-                notes_path = str(args["reading_notes_path"])
+            if args.get("reading_notes_path") or args.get("citation_strength_path"):
+                notes_path = str(args.get("reading_notes_path") or args.get("citation_strength_path"))
                 companions_resolved["reading_notes"] = notes_path
-            elif args.get("reading_notes_text"):
-                notes_text = str(args["reading_notes_text"])
+            elif args.get("reading_notes_text") or args.get("citation_strength_text"):
+                notes_text = str(args.get("reading_notes_text") or args.get("citation_strength_text"))
                 companions_resolved["reading_notes"] = "<inline>"
             elif cfg.reading_notes_path:
                 rn = _resolve_rel(cfg.reading_notes_path, cfg_path, base_dir, allow_dir=True)
@@ -818,6 +878,50 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
             dc_base = args.get("data_base_dir") or (str(Path(dc_path).parent) if dc_path else (str(base_dir) if base_dir else None))
 
+            metrics_path: str | None = None
+            metrics_text: str | None = None
+            if args.get("metrics_path"):
+                metrics_path = str(args["metrics_path"])
+                companions_resolved["metrics_json"] = metrics_path
+            elif args.get("metrics_text"):
+                metrics_text = str(args["metrics_text"])
+                companions_resolved["metrics_json"] = "<inline>"
+            elif cfg.metrics_file:
+                rm = _resolve_rel(cfg.metrics_file, cfg_path, base_dir)
+                if rm is not None:
+                    metrics_path = str(rm)
+                    companions_resolved["metrics_json"] = metrics_path
+                else:
+                    companion_warnings.append(f"Configured metrics_file '{cfg.metrics_file}' not found; skipped.")
+
+            brg_path: str | None = None
+            brg_text: str | None = None
+            if args.get("recman_bridge_path"):
+                brg_path = str(args["recman_bridge_path"])
+                companions_resolved["recman_bridge"] = brg_path
+            elif args.get("recman_bridge_text"):
+                brg_text = str(args["recman_bridge_text"])
+                companions_resolved["recman_bridge"] = "<inline>"
+            elif cfg.recman_bridge_file:
+                rbrg = _resolve_rel(cfg.recman_bridge_file, cfg_path, base_dir)
+                if rbrg is not None:
+                    brg_path = str(rbrg)
+                    companions_resolved["recman_bridge"] = brg_path
+                else:
+                    companion_warnings.append(f"Configured recman_bridge_file '{cfg.recman_bridge_file}' not found; skipped.")
+
+            recman_root_val: str | None = None
+            if args.get("recman_root"):
+                recman_root_val = str(args["recman_root"])
+                companions_resolved["recman_root"] = recman_root_val
+            elif cfg.recman_root:
+                rrr = _resolve_rel(cfg.recman_root, cfg_path, base_dir, allow_dir=True)
+                if rrr is not None:
+                    recman_root_val = str(rrr)
+                    companions_resolved["recman_root"] = recman_root_val
+                else:
+                    companion_warnings.append(f"Configured recman_root '{cfg.recman_root}' not found; skipped.")
+
             profile_name = args.get("profile") or cfg.profile or "general"
             report = audit_manuscript(
                 ms,
@@ -833,6 +937,18 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 data_claims_path=dc_path,
                 data_claims_text=dc_text,
                 data_claims_base_dir=dc_base,
+                focus=args.get("focus"),
+                metrics_path=metrics_path,
+                metrics_text=metrics_text,
+                recman_bridge_path=brg_path,
+                recman_bridge_text=brg_text,
+                recman_root=recman_root_val,
+                recman_bridge_scope=args.get("recman_bridge_scope"),
+                recman_bridge_max_age_hours=(
+                    float(args["recman_bridge_max_age_hours"])
+                    if args.get("recman_bridge_max_age_hours") is not None
+                    else None
+                ),
             )
             payload = report.to_dict()
             payload["config_used"] = str(cfg_path) if cfg_path else None
@@ -1045,6 +1161,7 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             return _tool_ok(
                 {
                     "summary": summary["counts"],
+                    "verification_coverage": summary.get("verification_coverage", {}),
                     "network_audit": summary["network_audit"],
                     "executed_rules": [r for r in summary["executed_rules"] if r not in disabled],
                     "findings": [f.to_dict() for f in filtered],
@@ -1112,11 +1229,7 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             )
 
         if name == "audit_data_claims":
-            dc_path = args.get("data_claims_path")
-            dc_text = args.get("data_claims_text")
-            if not dc_path and not dc_text:
-                return _tool_err("Provide either 'data_claims_path' or 'data_claims_text'.")
-
+            mode = str(args.get("mode") or "check").strip().lower()
             ms = None
             mpath = args.get("manuscript_path")
             mtext = args.get("manuscript_text")
@@ -1125,6 +1238,52 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             elif mtext:
                 mfmt = str(args.get("format", "markdown"))
                 ms = parse_latex_text(str(mtext), "<inline.tex>") if mfmt == "latex" else parse_markdown_text(str(mtext), "<inline.md>")
+
+            if mode == "audit_sheet":
+                if ms is None:
+                    return _tool_err("mode='audit_sheet' requires 'manuscript_path' or 'manuscript_text'.")
+                sheet = build_data_audit_sheet(ms, target_name=str(mpath or "<inline>"))
+                sfmt = str(args.get("sheet_format") or "markdown").strip().lower()
+                out_sheet = dict(sheet)
+                out_sheet["mode"] = "audit_sheet"
+                out_sheet["sheet_format"] = sfmt
+                out_sheet["rendered_sheet"] = render_data_audit_sheet(sheet, fmt=sfmt)
+                return _tool_ok(out_sheet)
+
+            # L1 minimal metrics.json path
+            met_path = args.get("metrics_path")
+            met_text = args.get("metrics_text")
+            if met_path or met_text:
+                if ms is None:
+                    return _tool_err("L1 metrics.json verification requires 'manuscript_path' or 'manuscript_text'.")
+                base_dir_m = Path(str(met_path)).parent if met_path else (Path(str(mpath)).parent if mpath else None)
+                cfg, cfg_path = _discover_config_for_mcp(
+                    args.get("config_path"),
+                    base_dir_m,
+                    bool(args.get("no_config", False)),
+                )
+                specs = load_metrics_json(met_path) if met_path else parse_metrics_json_text(str(met_text))
+                report = audit_metrics_json(
+                    specs,
+                    ms,
+                    target_name=str(met_path or "<inline_metrics.json>"),
+                    disabled_rules=cfg.disabled_rules,
+                )
+                out_m = report.to_dict()
+                out_m["config_used"] = str(cfg_path) if cfg_path else None
+                out_m["schema"] = CANONICAL_SCHEMAS["metrics_json"]
+                out_fmt = str(args.get("output_format") or "json").lower()
+                if out_fmt != "json":
+                    out_m["rendered_report"] = render_report(report, out_fmt)
+                return _tool_ok(out_m)
+
+            # L2 data_claims.csv path
+            dc_path = args.get("data_claims_path")
+            dc_text = args.get("data_claims_text")
+            if not dc_path and not dc_text:
+                return _tool_err(
+                    "Provide 'data_claims_path'/'data_claims_text' (L2), 'metrics_path'/'metrics_text' + manuscript (L1), or mode='audit_sheet' + manuscript (L0)."
+                )
 
             if args.get("base_dir"):
                 base_dir: Path | None = Path(str(args["base_dir"]))
@@ -1157,8 +1316,34 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             return _tool_ok(out_dc)
 
         if name == "scaffold_data_claims":
-            src_path = args.get("source_path")
+            kind = str(args.get("kind") or "data_claims_csv").strip().lower()
             out_path = args.get("output_path")
+            if kind == "metrics_json":
+                if out_path:
+                    dest = Path(str(out_path))
+                    if dest.exists() and not bool(args.get("overwrite", False)):
+                        return _tool_err(
+                            f"Refusing to overwrite existing file '{dest}'. Pass overwrite=true to replace it."
+                        )
+                    write_starter_metrics_json(dest)
+                    m_text = dest.read_text(encoding="utf-8")
+                    written_m: str | None = str(dest)
+                else:
+                    with tempfile.TemporaryDirectory() as td:
+                        tmp_m = Path(td) / "metrics.json"
+                        write_starter_metrics_json(tmp_m)
+                        m_text = tmp_m.read_text(encoding="utf-8")
+                    written_m = None
+                return _tool_ok(
+                    {
+                        "kind": "metrics_json",
+                        "written_path": written_m,
+                        "schema": CANONICAL_SCHEMAS["metrics_json"],
+                        "metrics_json_text": m_text,
+                    }
+                )
+
+            src_path = args.get("source_path")
             is_empty = bool(args.get("empty", False))
             rows_generated: list[dict[str, str]] = []
             if src_path:
@@ -1190,6 +1375,7 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
             return _tool_ok(
                 {
+                    "kind": "data_claims_csv",
                     "written_path": written,
                     "source_path": str(src_path) if src_path else None,
                     "row_count": len(rows_generated) if src_path else (0 if is_empty else 2),

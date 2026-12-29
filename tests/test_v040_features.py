@@ -198,6 +198,7 @@ def test_registry_is_strictly_lazy_isolated_and_mocked_online_rules(tmp_path: Pa
         "mismatch": 1,
         "unverified": 0,
         "skipped_no_doi": 0,
+        "skipped_non_doi_type": 0,
     }
     by_rule = {f.rule_id: f for f in findings}
     assert by_rule["BIB-013"].severity == Severity.P0

@@ -27,6 +27,9 @@ For automated CI pipelines, rely on deterministic severity gating (`--fail-on P0
 | `ieee` | IEEE Transactions / Journals / Conferences | <= 250 words / <= 600 ZH chars | Optional | Single-paragraph abstract; redefine acronyms on first body use |
 | `nature` | Nature Portfolio (Nature, Nat. Commun., npj) | <= 220 words / <= 600 ZH chars | Yes | Accessible captions (`>=10` EN words / `>=16` ZH chars); mandatory Data & Code Availability |
 | `thesis` | Graduate Master/PhD Thesis (EN/ZH) | <= 600 words / <= 1200 ZH chars | Optional | Strict measured/simulated/literature/design separation, CARS gap, terminology consistency |
+| `ai_draft` | AI-Assisted Manuscript Draft (High-Risk Focus, EN/ZH) | <= 400 words / <= 1000 ZH chars | Optional | Defaults to `--focus ai_risks` (folds 13 surface-polish rules into `folded_surface_findings`) to spotlight citations, tone shifts, consistency (`CON-*`), data (`DAT-*`), and `recman` bridge (`BRG-*`) |
+
+> **Focus Mode (`--focus full|ai_risks`)**: Passing `--focus ai_risks` (or using `--profile ai_draft`) keeps all high-risk rules active while folding 13 explicitly allowlisted surface-polish rules (`ABS-002`, `ABS-003`, `ABS-004`, `CLM-003`, `FIG-001`, `FIG-002`, `INT-001`, `INT-002`, `PRV-002`, `BIB-007`, `BIB-009`, `BIB-010`, `RDG-006`) into `metrics.folded_surface_findings` (preserved for transparency, excluded from active findings).
 
 ---
 
@@ -82,9 +85,9 @@ Run `paperrigor rules` at any time to inspect the live catalog from the installe
 | `CIT-002` | P2 | Uncited (orphan) `.bib` entry never referenced in manuscript. |
 | `CIT-003` | P1 | Hardcoded numeric `[3]` citation (outside math) mixed into a LaTeX manuscript already using `\cite{}`. |
 | `CIT-004` | P0 | Duplicate LaTeX `\label{}` definition across manuscript or included files. |
-| `CIT-005` | P1/P2 | **Citation epistemic-inflation check**: Cross-checks manuscript citation sentences against recorded reading notes (`--reading-notes` / `reading_notes_path`); flags when a cited L4/L5 hypothesis is upgraded to an unhedged L1/L2 assertion (`P1`) or an L3 suggestion is upgraded to L1 (`P2`), respecting negation guards. |
+| `CIT-005` | P1/P2 | **Citation epistemic-inflation check**: Cross-checks manuscript citation sentences against recorded reading notes or a 3-column `citation_strength.csv` (`--reading-notes` / `reading_notes_path`); flags when a cited L4/L5 hypothesis is upgraded to an unhedged L1/L2 assertion (`P1`) or an L3 suggestion is upgraded to L1 (`P2`), respecting negation, hedging, and self-subject (`we`/`our study`) guards. |
 
-### E. BibTeX Hygiene (`BIB-001`–`BIB-012`) & Opt-In Online Verification (`BIB-013`–`BIB-016`)
+### E. BibTeX Hygiene (`BIB-001`–`BIB-012`) & Opt-In Online Verification (`BIB-013`–`BIB-017`)
 
 | Rule ID | Sev | Scope & Purpose |
 | :--- | :---: | :--- |
@@ -100,10 +103,11 @@ Run `paperrigor rules` at any time to inspect the live catalog from the installe
 | `BIB-010` | P2 | Publication year mismatch between citation key and `year`/`date` field. |
 | `BIB-011` | P2 | Preprint server entry reminder (suppressed when a peer-reviewed non-preprint journal/proceedings venue is present). |
 | `BIB-012` | P1 | Internal draft/TODO/reading-depth labels left in `note`/`annote`/`howpublished` (`--strip-internal-notes` preserves URLs/DOIs/errata). |
-| `BIB-013` | P0 | **Opt-in online check (`--verify-online`)**: DOI invalid or returned HTTP 404 / not found in Crossref and OpenAlex (catches broken or AI-hallucinated DOIs). |
+| `BIB-013` | P0 | **Opt-in online check (`--verify-online`)**: DOI invalid or returned HTTP 404 / not found in Crossref and OpenAlex (catches broken or AI-hallucinated DOIs; never fired solely for missing DOI). |
 | `BIB-014` | P0 | **Opt-in online check (`--verify-online`)**: Retracted work detected via Crossref `update-to` or OpenAlex `is_retracted` metadata. |
 | `BIB-015` | P1 | **Opt-in online check (`--verify-online`)**: Publication year or title diverges substantially from Crossref/OpenAlex registry record. |
-| `BIB-016` | P2 | **Opt-in online check (`--verify-online`, v0.5.0)**: Crossref/OpenAlex registries were unreachable or timed out; `BIB-013`–`BIB-015` were NOT confirmed for affected DOIs (prevents silent offline false passes). |
+| `BIB-016` | P2 | **Opt-in online check (`--verify-online`)**: Crossref/OpenAlex registries were unreachable or timed out; `BIB-013`–`BIB-015` were NOT confirmed for affected DOIs. |
+| `BIB-017` | P2 | **Opt-in online check (`--verify-online`, v0.8.0)**: DOI-eligible `@article`/`@inproceedings` entry has no DOI and therefore constitutes an unverified blind spot (never treated as fake literature; non-DOI types such as `@book`/`@phdthesis`/`@techreport`/`@misc` and `submitted`/`in prep` are cleanly exempted as `SKIPPED_NON_DOI_TYPE`; reported alongside structured `verification_coverage`). |
 
 ### F. Peer-Review Rebuttal (`REB-001`–`REB-006`)
 
@@ -139,17 +143,41 @@ Executed by `paperrigor read decode`, `paperrigor read import`, MCP `decode_acad
 | **L4** | Cautious Speculation / Partial Attribution | 谨慎推测 / 部分归因 | `may account for`, `could arise from`, `at least in part`, `可能归因于` |
 | **L5** | Open Hypothesis / Tentative Explanation | 弱猜想 / 开放假设 | `one plausible explanation`, `we speculate`, `remains to be tested`, `推测`, `尚待验证` |
 
-### H. Opt-In Quantitative Claim vs. Source-Data Verification (`DAT-001`–`DAT-006`, v0.7.x)
+### H. Tiered Quantitative Claim Verification (`DAT-001`–`DAT-006`, L0 / L1 / L2)
 
-Activated **only** when `--data-claims <path>`, `data_claims_file` in `paperrigor.toml`, `paperrigor data check`, or MCP `audit_data_claims` is explicitly supplied. All rules use exact `Decimal` arithmetic over local CSV/TSV/JSON files and explicit inline comment tags (`% pr:claim=ID` / `<!-- pr:claim=ID -->`) or unique clause-level `manuscript_anchor` bindings (never force-matching unbound prose numbers):
+- **L0 (Zero CSV)**: `paperrigor data audit-sheet <manuscript>` (or MCP `audit_data_claims(mode="audit_sheet")`) extracts high-risk prose numbers (`n`, `mean ± SD`, `%`/`pp`, `p`-values, SI metrics) into a 5-minute manual checklist (Markdown/CSV/JSON).
+- **L1 (Minimal Key-Value `metrics.json`)**: Activated by `--metrics <path>`, `metrics_file` in `paperrigor.toml`, `paperrigor data check --metrics`, or MCP `audit_data_claims(metrics_path=...)`; binds via `% pr:metric=KEY`, `<!-- pr:metric=KEY -->`, or `manuscript_anchor`.
+- **L2 (Full Source Tables `data_claims.csv`)**: Activated by `--data-claims <path>`, `data_claims_file` in `paperrigor.toml`, `paperrigor data check`, or MCP `audit_data_claims(data_claims_path=...)`; uses exact `Decimal` arithmetic over local CSV/TSV/JSON files (no handwritten `.xlsx` parser).
 
 | Rule ID | Sev | Scope & Purpose |
 | :--- | :---: | :--- |
-| `DAT-001` | P0 | Invalid/duplicate `claim_id`, unsupported `op`, or missing/out-of-workspace `source_file` path in `data_claims.csv` (blocks absolute paths and `..` traversal). |
+| `DAT-001` | P0 | Invalid/duplicate `claim_id`/metric key, unsupported `op`, or missing/out-of-workspace `source_file` path in `data_claims.csv` (blocks absolute paths and `..` traversal). |
 | `DAT-002` | P0/P1 | Source computation or pattern configuration failure (missing column, invalid filter/JSON path, insufficient rows, invalid `rounding_mode`, invalid or op-incompatible `manuscript_pattern` regex, or unparseable `reported_value`). |
-| `DAT-003` | P0 | Incompatible physical or statistical unit families between `source_unit` and reported unit (including strict separation of absolute percentage points `pp` vs. relative `%`). |
-| `DAT-004` | P0 | Quantitative value mismatch between reported prose/manifest value and deterministically recomputed source table statistic (exact zero-tolerance equality on integer counts `count`/`n`/`nunique`; exact `Decimal` rounding check on continuous metrics, subset-scoped percentages/fractions, `mean ± SD`, `median [Q1–Q3]`, and ranges). |
+| `DAT-003` | P0 | Incompatible physical or statistical unit families between source/expected unit and reported unit (including strict separation of absolute percentage points `pp` vs. relative `%`). |
+| `DAT-004` | P0 | Quantitative value mismatch between reported prose/manifest value and deterministically recomputed source table statistic or `metrics.json` value (exact equality on integer counts; exact `Decimal` rounding check on continuous metrics, subset-scoped percentages, `mean ± SD`, `median [Q1–Q3]`, and ranges). |
 | `DAT-005` | P1/P2 | Conservative abstention when a bound manuscript tag/anchor is missing or yields no extractable metric (`P1`), or when an ambiguous span has multiple candidates (`P2`)—never guesses or silently passes. |
 | `DAT-006` | P1 | Manifest row defines neither `reported_value` nor any active manuscript tag/anchor, so no check was executed. |
+
+### I. Zero-CSV Intra-Manuscript Revision Consistency (`CON-001`–`CON-003`, v0.8.0)
+
+Runs automatically during `paperrigor check` and MCP `audit_manuscript` with zero CSV setup, specifically designed to catch numbers and modality framing that drift across multi-round AI edits:
+
+| Rule ID | Sev | Scope & Purpose |
+| :--- | :---: | :--- |
+| `CON-001` | P0/P1 | **Cross-section overall sample-size (`n`) consistency**: Flags conflicting overall sample sizes across Abstract, Methods, Results, and Conclusion (`P0` when Abstract disagrees; `P1` otherwise) while guarding subgroups (`subgroup`, `cohort A`, `arm 1`), attrition/exclusions (`excluded`, `dropped`), prior-work citations (`\cite{}` / `[@...]`), and simulation runs. |
+| `CON-002` | P0 | **Caption-vs-main-text metric consistency**: Flags conflicting `n` or `mean ± SD` values between a Figure/Table caption and main-text sentences explicitly citing that same Figure/Table, with SI unit conversion and bidirectional coarser-precision rounding compatibility. |
+| `CON-003` | P0/P1 | **Repeated tag & headline metric consistency**: Flags conflicting values across repeated inline `pr:metric=` / `pr:claim=` tags (`P0`), or unambiguous single-value headline metric (`accuracy`, `AUROC`, `F1`, `sensitivity`, `RMSE`, `MAE`, `R²`, `efficiency`) drift between Abstract and Results/Conclusion (`P1`), with SI unit conversion and coarser-precision rounding tolerance. |
+
+### J. Decoupled `recman` Evidence Bridge (`BRG-001`–`BRG-004`, v0.8.0)
+
+Activated only when `--recman-bridge <evidence_bridge.csv>`, `recman_bridge_file` in `paperrigor.toml`, `paperrigor bridge check`, or MCP `audit_manuscript(recman_bridge_path=...)` is provided (read-only; never imports or executes `recman.py`; see [docs/RECMAN_BRIDGE_CONTRACT.md](RECMAN_BRIDGE_CONTRACT.md)):
+
+| Rule ID | Sev | Scope & Purpose |
+| :--- | :---: | :--- |
+| `BRG-001` | P0 | Missing or dangling artifact: referenced `recman:<id>` / `pr:recman=<ID>` not found in `evidence_bridge.csv`, `sync_status` is `missing`/`not_found`/`deleted`/`absent`, or (with `--recman-root`) `rel_path` escapes `recman_root` or is missing on disk. |
+| `BRG-002` | P0 | Superseded or non-active record: `superseded_by` is set or `record_status` is non-active (`superseded`, `replaced`, `obsolete`, etc.); resolves multi-hop `superseded_by` chains safely with cycle detection to recommend the latest active replacement. |
+| `BRG-003` | P0 | Unsynced content drift or digest integrity failure: `sync_status` reports `modified`/`drifted`/`hash_mismatch`/`dirty`/`conflict`/`stale`/`out_of_sync`/`changed`; malformed `sha256`/`sha256_12` or contradictory `sha256[:12] != sha256_12` (checked even without `--recman-root`); or optional read-only `--recman-root` live SHA-256 mismatch (full 64-hex `sha256` preferred when present, 12-hex `sha256_12` fallback). |
+| `BRG-004` | P2 | Snapshot freshness or zero-join notice: `exported_at_utc` or bridge `mtime` predates manuscript `mtime` (>60 s) or exceeds `--bridge-max-age-hours`, or 0 rows joined under `manuscript` scope. |
+
 
 

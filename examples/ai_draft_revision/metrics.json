@@ -1,0 +1,16 @@
+{
+  "valid_n": {
+    "value": 8,
+    "op": "count",
+    "unit": "",
+    "rounding_mode": "exact",
+    "notes": "Total valid fabricated benchtop devices"
+  },
+  "resp_time": {
+    "value": 12.42,
+    "op": "value",
+    "unit": "ms",
+    "rounding_mode": "standard",
+    "notes": "Measured response time (12.4 ms in Abstract rounds cleanly to 12.42 ms)"
+  }
+}

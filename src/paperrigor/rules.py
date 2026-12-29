@@ -1328,6 +1328,25 @@ def _run_custom_regex_rules(ms: ParsedManuscript, cfg: PaperRigorConfig) -> list
     return findings
 
 
+SURFACE_FOLDING_ALLOWLIST: frozenset[str] = frozenset(
+    {
+        "ABS-002",
+        "ABS-003",
+        "ABS-004",
+        "CLM-003",
+        "FIG-001",
+        "FIG-002",
+        "INT-001",
+        "INT-002",
+        "PRV-002",
+        "BIB-007",
+        "BIB-009",
+        "BIB-010",
+        "RDG-006",
+    }
+)
+
+
 def audit_manuscript(
     ms: ParsedManuscript,
     profile_name: str | None = None,
@@ -1343,21 +1362,45 @@ def audit_manuscript(
     data_claims_path: str | Path | None = None,
     data_claims_text: str | None = None,
     data_claims_base_dir: str | Path | None = None,
+    focus: str | None = None,
+    metrics_path: str | Path | None = None,
+    metrics_text: str | None = None,
+    recman_bridge_path: str | Path | None = None,
+    recman_bridge_text: str | None = None,
+    recman_root: str | Path | None = None,
+    recman_bridge_scope: str | None = None,
+    recman_bridge_max_age_hours: float | None = None,
+    online_bib_verified: bool = False,
 ) -> AuditReport:
-    """Run full manuscript audit combining prose/structure rules, BibTeX, terminology, ledger, reading notes, and opt-in quantitative data claims."""
+    """Run full manuscript audit combining prose/structure rules, zero-CSV revision consistency (CON-001..003), BibTeX, terminology, ledger, reading notes / citation-strength CSV, opt-in quantitative data claims / metrics.json, and decoupled recman bridge."""
     from .bibtex import audit_bibtex
-    from .data_claims import audit_data_claims, load_data_claims, parse_data_claims_text
+    from .bridge import audit_recman_bridge, load_recman_bridge, parse_recman_bridge_text
+    from .config import normalize_focus
+    from .consistency import audit_manuscript_consistency
+    from .data_claims import (
+        audit_data_claims,
+        audit_metrics_json,
+        load_data_claims,
+        load_metrics_json,
+        parse_data_claims_text,
+        parse_metrics_json_text,
+    )
     from .evidence import audit_evidence_ledger, load_evidence_ledger, parse_evidence_ledger_text
     from .reading import (
         audit_citation_epistemic_alignment,
         load_reading_cards,
-        parse_zotero_or_obsidian_notes,
+        load_reading_cards_from_text,
     )
 
     resolved_profile = profile_name or (config.profile if config is not None else "general")
     cfg = config or PaperRigorConfig(profile=resolved_profile)
     profile = get_profile(resolved_profile)
     disabled = set(cfg.disabled_rules)
+
+    raw_focus = focus if focus is not None else cfg.focus
+    norm_focus = normalize_focus(raw_focus or "")
+    resolved_focus = norm_focus or ("ai_risks" if profile.name == "ai_draft" else "all")
+
     findings = REGISTRY.run_all(ms, profile, cfg)
 
     executed_rules: list[str] = []
@@ -1370,12 +1413,24 @@ def audit_manuscript(
 
     metrics: dict[str, object] = {
         "format": ms.format,
+        "focus_mode": resolved_focus,
         "files_scanned": len(ms.included_files),
         "lines_scanned": len(ms.lines),
         "sections_detected": len(ms.sections),
         "captions_detected": len(ms.captions),
         "citations_detected": len(ms.citations),
     }
+
+    # Zero-CSV internal manuscript revision consistency (CON-001..CON-003)
+    con_findings, con_meta = audit_manuscript_consistency(ms, disabled_rules=disabled)
+    findings.extend(con_findings)
+    executed_rules.extend(con_meta.get("executed_rules", []))
+    if con_meta.get("abstained"):
+        metrics["consistency_abstained"] = con_meta["abstained"]
+
+    checked_areas: list[str] = ["manuscript_structure", "revision_consistency_CON"]
+    unchecked_areas: list[str] = []
+    abstained_total = len(con_meta.get("abstained", []))
 
     if bib_entries is not None:
         bib_report = audit_bibtex(
@@ -1387,6 +1442,15 @@ def audit_manuscript(
         findings.extend(bib_report.findings)
         executed_rules.extend(bib_report.executed_rules)
         metrics["bib_entries"] = bib_report.metrics.get("bib_entries", 0)
+        checked_areas.append("bibtex_local")
+        if online_bib_verified:
+            checked_areas.append("bibtex_online_doi")
+        else:
+            unchecked_areas.append(
+                "online_doi_registry_not_run (use --verify-online / verify_bibtex_online to check DOI existence and retractions)"
+            )
+    elif ms.citations:
+        unchecked_areas.append("bibtex_not_provided (citation keys and DOIs were not cross-checked)")
 
     if (terminology_path or terminology_text) and "TRM-001" not in disabled:
         if terminology_path:
@@ -1395,11 +1459,15 @@ def audit_manuscript(
             findings.extend(run_terminology_audit_text(ms, terminology_text))
         executed_rules.append("TRM-001")
         metrics["terminology_checked"] = True
+        checked_areas.append("terminology")
 
+    loaded_ledger_rows = None
     if ledger_path or ledger_text:
-        rows = load_evidence_ledger(ledger_path) if ledger_path else parse_evidence_ledger_text(ledger_text or "")
+        loaded_ledger_rows = (
+            load_evidence_ledger(ledger_path) if ledger_path else parse_evidence_ledger_text(ledger_text or "")
+        )
         ev_report = audit_evidence_ledger(
-            rows,
+            loaded_ledger_rows,
             bib_entries=bib_entries,
             base_dir=Path(ledger_path).parent if ledger_path else None,
             target_name=str(ledger_path or "<inline_ledger.csv>"),
@@ -1407,10 +1475,12 @@ def audit_manuscript(
         )
         findings.extend(ev_report.findings)
         executed_rules.extend(ev_report.executed_rules)
-        metrics["ledger_claims"] = len(rows)
+        metrics["ledger_claims"] = len(loaded_ledger_rows)
+        checked_areas.append("evidence_ledger")
 
+    loaded_dc_rows = None
     if data_claims_path or data_claims_text:
-        dc_rows = (
+        loaded_dc_rows = (
             load_data_claims(data_claims_path)
             if data_claims_path
             else parse_data_claims_text(data_claims_text or "")
@@ -1425,7 +1495,7 @@ def audit_manuscript(
         else:
             dc_base = None
         dc_report = audit_data_claims(
-            dc_rows,
+            loaded_dc_rows,
             base_dir=dc_base,
             manuscript=ms,
             target_name=str(data_claims_path or "<inline_data_claims.csv>"),
@@ -1433,23 +1503,103 @@ def audit_manuscript(
         )
         findings.extend(dc_report.findings)
         executed_rules.extend(dc_report.executed_rules)
-        metrics["data_claims_total"] = len(dc_rows)
+        metrics["data_claims_total"] = len(loaded_dc_rows)
         metrics["data_claims_passed"] = dc_report.metrics.get("checks_passed", 0)
         metrics["data_claims_failed"] = dc_report.metrics.get("checks_failed", 0)
         metrics["data_claims_abstained"] = dc_report.metrics.get("checks_abstained", 0)
+        abstained_total += int(dc_report.metrics.get("checks_abstained", 0) or 0)
+        checked_areas.append("data_claims_L2")
+
+    if metrics_path or metrics_text:
+        m_specs = load_metrics_json(metrics_path) if metrics_path else parse_metrics_json_text(metrics_text or "{}")
+        m_report = audit_metrics_json(
+            m_specs,
+            ms,
+            target_name=str(metrics_path or "<inline_metrics.json>"),
+            disabled_rules=cfg.disabled_rules,
+        )
+        findings.extend(m_report.findings)
+        executed_rules.extend(m_report.executed_rules)
+        metrics["metrics_json_total"] = len(m_specs)
+        metrics["metrics_json_passed"] = m_report.metrics.get("checks_passed", 0)
+        metrics["metrics_json_failed"] = m_report.metrics.get("checks_failed", 0)
+        metrics["metrics_json_abstained"] = m_report.metrics.get("checks_abstained", 0)
+        abstained_total += int(m_report.metrics.get("checks_abstained", 0) or 0)
+        checked_areas.append("metrics_json_L1")
+
+    if not (data_claims_path or data_claims_text or metrics_path or metrics_text):
+        unchecked_areas.append(
+            "source_data_not_bound (use 'paperrigor data audit-sheet' for L0 manual 5-min check, or pass --metrics / --data-claims)"
+        )
 
     if (reading_notes_path or reading_notes_text) and "CIT-005" not in disabled:
         cards = (
             load_reading_cards(reading_notes_path)
             if reading_notes_path
-            else parse_zotero_or_obsidian_notes(reading_notes_text or "", source_file="<inline_notes.md>")
+            else load_reading_cards_from_text(reading_notes_text or "", source_file="<inline_notes>")
         )
         findings.extend(audit_citation_epistemic_alignment(ms, cards))
         executed_rules.append("CIT-005")
         metrics["reading_cards"] = len(cards)
+        checked_areas.append("citation_epistemic_CIT005")
+    elif ms.citations:
+        unchecked_areas.append(
+            "citation_tone_shift_unchecked (provide 3-column citation_strength.csv or reading notes for CIT-005)"
+        )
+
+    if recman_bridge_path or recman_bridge_text:
+        brg_rows, brg_meta = (
+            load_recman_bridge(recman_bridge_path)
+            if recman_bridge_path
+            else parse_recman_bridge_text(recman_bridge_text or "")
+        )
+        eff_bscope = recman_bridge_scope or cfg.recman_bridge_scope or "auto"
+        eff_max_age = (
+            recman_bridge_max_age_hours
+            if recman_bridge_max_age_hours is not None
+            else cfg.recman_bridge_max_age_hours
+        )
+        brg_report = audit_recman_bridge(
+            brg_rows,
+            bridge_meta=brg_meta,
+            bridge_path=recman_bridge_path,
+            manuscript=ms,
+            manuscript_path=ms.path if ms.path and not ms.path.startswith("<") else None,
+            ledger_rows=loaded_ledger_rows,
+            data_claim_rows=loaded_dc_rows,
+            recman_root=recman_root if recman_root is not None else (cfg.recman_root or None),
+            scope=eff_bscope,
+            max_age_hours=eff_max_age,
+            target_name=str(recman_bridge_path or "<inline_evidence_bridge.csv>"),
+            disabled_rules=cfg.disabled_rules,
+        )
+        findings.extend(brg_report.findings)
+        executed_rules.extend(brg_report.executed_rules)
+        metrics["recman_bridge"] = brg_report.metrics
+        checked_areas.append("recman_bridge")
 
     if disabled:
         findings = [f for f in findings if f.rule_id not in disabled]
+
+    # Focus filtering (ai_risks folds only allowlisted low-value surface rules while preserving them in metrics)
+    if resolved_focus == "ai_risks":
+        kept_findings: list[Finding] = []
+        folded_findings: list[Finding] = []
+        for f in findings:
+            if f.rule_id in SURFACE_FOLDING_ALLOWLIST:
+                folded_findings.append(f)
+            else:
+                kept_findings.append(f)
+        findings = kept_findings
+        metrics["folded_surface_count"] = len(folded_findings)
+        metrics["folded_surface_findings"] = [f.to_dict() for f in folded_findings]
+
+    metrics["verification_coverage"] = {
+        "checked_areas": checked_areas,
+        "unchecked_areas": unchecked_areas,
+        "abstained_checks": abstained_total,
+        "fully_verified": (len(unchecked_areas) == 0 and abstained_total == 0),
+    }
 
     return AuditReport(
         target=ms.path,
@@ -1477,21 +1627,29 @@ EXTRA_RULES_CATALOG: list[tuple[str, str, str, str]] = [
     ("BIB-014", "Online Citation Verification", "P0", "Cited DOI flagged as RETRACTED in Crossref or OpenAlex (explicit --verify-online opt-in)."),
     ("BIB-015", "Online Citation Verification", "P1", "BibTeX title or year mismatches canonical registry record (explicit --verify-online opt-in)."),
     ("BIB-016", "Online Citation Verification", "P2", "Online DOI verification incomplete because registries were unreachable or timed out (explicit --verify-online opt-in)."),
+    ("BIB-017", "Online Citation Verification", "P2", "Verification blind spot: published journal/conference entry lacks a DOI so online check was skipped (not flagged as fake, not verified)."),
+    ("BRG-001", "Evidence Bridge (recman)", "P0", "Joined recman bridge ID is missing, or referenced artifact is missing/out-of-root (opt-in --recman-bridge)."),
+    ("BRG-002", "Evidence Bridge (recman)", "P0", "Manuscript or ledger cites a superseded/deprecated recman evidence record (resolves superseded_by chain)."),
+    ("BRG-003", "Evidence Bridge (recman)", "P0", "Joined recman artifact shows unsynced content drift, malformed/contradictory sha256 vs sha256_12 fields, or live SHA-256 mismatch (full sha256 preferred, sha256_12 fallback) against --recman-root."),
+    ("BRG-004", "Evidence Bridge (recman)", "P2", "recman bridge snapshot is stale (older than manuscript edit or max_age_hours) or 0 rows joined in manuscript scope."),
     ("CIT-001", "Citations & Cross-References", "P0", "Dangling citation key in manuscript missing from .bib file."),
     ("CIT-002", "Citations & Cross-References", "P2", "Uncited (orphan) BibTeX entry never referenced in manuscript."),
-    ("CIT-005", "Reading-to-Writing Alignment", "P1", "Citation strength inflation: L1 claim in manuscript citing L4/L5 or Layer-1 reading notes."),
-    ("DAT-001", "Quantitative Source Verification", "P0", "Invalid/duplicate claim_id, unsupported op, or missing/out-of-workspace source_file in data_claims.csv (opt-in)."),
-    ("DAT-002", "Quantitative Source Verification", "P0", "Source computation, filter syntax, rounding_mode, or regex error in data_claims.csv (opt-in)."),
-    ("DAT-003", "Quantitative Source Verification", "P0", "Incompatible physical/statistical unit between source table and reported claim, including pp vs % (opt-in)."),
-    ("DAT-004", "Quantitative Source Verification", "P0", "Reported quantitative value (n/N, %, mean +/- SD, median [Q1, Q3], range, or scalar) mismatches source data beyond declared rounding (opt-in)."),
+    ("CIT-005", "Reading-to-Writing Alignment", "P1", "Citation strength/tone inflation: L1 claim citing L3/L4/L5/Layer-1 or unhedged L2 claim citing L4/L5 notes or 3-column citation_strength.csv."),
+    ("CON-001", "Revision Consistency", "P0", "Zero-CSV cross-section total sample size (n/N) drift across Abstract, Methods, Results, and Conclusion (with subgroup & attrition guards)."),
+    ("CON-002", "Revision Consistency", "P0", "Zero-CSV Figure/Table caption vs. body text conflict on the same anchor's n or mean +/- SD (SI unit & rounding aware)."),
+    ("CON-003", "Revision Consistency", "P0", "Zero-CSV repeated pr:metric=/pr:claim= tag or Abstract vs. Results/Conclusion headline metric drift."),
+    ("DAT-001", "Quantitative Source Verification", "P0", "Invalid/duplicate claim_id, unknown pr:metric key, unsupported op, or missing/out-of-workspace source_file (opt-in)."),
+    ("DAT-002", "Quantitative Source Verification", "P0", "Source computation, filter syntax, rounding_mode, or regex error in data_claims.csv or metrics.json (opt-in)."),
+    ("DAT-003", "Quantitative Source Verification", "P0", "Incompatible physical or statistical unit between source table / metrics.json and reported value (opt-in)."),
+    ("DAT-004", "Quantitative Source Verification", "P0", "Reported quantitative value (n/N, %, mean +/- SD, median [Q1, Q3], range, or scalar) mismatches source data or metrics.json beyond declared rounding (opt-in)."),
     ("DAT-005", "Quantitative Source Verification", "P1", "Conservative abstention: bound manuscript anchor missing or span contains multiple ambiguous candidates (opt-in)."),
-    ("DAT-006", "Quantitative Source Verification", "P1", "Data claim row has neither reported_value nor any active manuscript tag/anchor so nothing was verified (opt-in)."),
+    ("DAT-006", "Quantitative Source Verification", "P1", "Data claim or metrics.json entry has neither reported_value nor any active manuscript tag/anchor so nothing was verified (opt-in)."),
     ("EVD-001", "Evidence Provenance", "P0", "Missing or duplicate claim_id in provenance ledger."),
     ("EVD-002", "Evidence Provenance", "P0", "Invalid evidence_tier, reading_depth, or verification_status."),
     ("EVD-003", "Evidence Provenance", "P0", "UNVERIFIED_DESIGN claim improperly marked VERIFIED."),
     ("EVD-004", "Evidence Provenance", "P0", "ABSTRACT_ONLY citation feeding a figure/table or marked VERIFIED without full-text check."),
     ("EVD-005", "Evidence Provenance", "P1", "Quantitative claim missing condition_scope."),
-    ("EVD-006", "Evidence Provenance", "P0", "Empty or broken source_ref (missing bib: key or unsafe/missing file: artifact)."),
+    ("EVD-006", "Evidence Provenance", "P0", "Empty or broken source_ref (missing bib: key, empty recman: ID, or unsafe/missing file: artifact)."),
     ("EVD-007", "Evidence Provenance", "P0", "Unresolved CONFLICT verification_status in provenance ledger."),
     ("RDG-001", "Reading Boundary", "P1", "Comma-participle mechanism smuggling (e.g., ', confirming that...')."),
     ("RDG-002", "Reading Boundary", "P1", "Unmeasured causal leap via 'due to / driven by / caused by'."),
@@ -1509,7 +1667,7 @@ EXTRA_RULES_CATALOG: list[tuple[str, str, str, str]] = [
 
 
 def get_all_rules_catalog(category_filter: str = "") -> list[dict[str, str]]:
-    """Return sorted catalog of all built-in PaperRigor rules across manuscript, BibTeX, reading, ledger, and rebuttal."""
+    """Return sorted catalog of all built-in PaperRigor rules across manuscript, BibTeX, reading, ledger, data, consistency, bridge, and rebuttal."""
     rows: list[tuple[str, str, str, str]] = [
         (m.rule_id, m.category, m.default_severity.value, m.description)
         for m in REGISTRY.list_rules()

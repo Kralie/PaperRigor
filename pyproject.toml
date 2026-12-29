@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "paperrigor"
-version = "0.7.1"
-description = "Source-available, noncommercial, local-first, agent-native bilingual (EN/ZH) reading-to-writing scientific rigor workbench: epistemic decoding, Zotero/Obsidian note bridge, claim-evidence & opt-in quantitative data-claim verification, BibTeX hygiene & opt-in Crossref/OpenAlex checks, rebuttal studio, and 18-tool stdio MCP server."
+version = "0.8.1"
+description = "Source-available, noncommercial, local-first, agent-native bilingual (EN/ZH) scientific rigor workbench: citation verification & tone-shift checks, zero-CSV revision consistency & manual audit sheets, optional metrics.json/CSV data verification, decoupled recman bridge, and 18-tool stdio MCP server."
 readme = "README.md"
 license = "PolyForm-Noncommercial-1.0.0 AND CC-BY-NC-SA-4.0"
 license-files = ["LICENSE", "LICENSE-DOCS", "NOTICE", "THIRD_PARTY_NOTICES.md"]

@@ -187,7 +187,7 @@ def test_mcp_all_16_tools_callable_with_structured_content(tmp_path: Path) -> No
     assert lrp["rule_count"] == len(get_all_rules_catalog())
     assert any(r["rule_id"] == "BIB-016" for r in lrp["rules"])
     assert any(r["rule_id"] == "TRM-001" for r in lrp["rules"])
-    assert len(lrp["profiles"]) == 7
+    assert len(lrp["profiles"]) == 8
 
     # 14. init_workspace
     ws_dir = tmp_path / "scaffolded_ws"

@@ -13,13 +13,19 @@ from typing import Sequence
 
 from . import __version__
 from .bibtex import audit_bibtex, format_and_fix_bibtex, parse_bibtex_file, parse_bibtex_text
+from .bridge import VALID_BRIDGE_SCOPES, audit_recman_bridge, load_recman_bridge
 from .checklist import render_checklist_csv, render_checklist_markdown
-from .config import PaperRigorConfig, load_config, normalize_fail_on
+from .config import VALID_FOCUS, PaperRigorConfig, load_config, normalize_fail_on
 from .data_claims import (
     audit_data_claims,
+    audit_metrics_json,
+    build_data_audit_sheet,
     load_data_claims,
+    load_metrics_json,
+    render_data_audit_sheet,
     scaffold_data_claims_from_source,
     write_starter_data_claims,
+    write_starter_metrics_json,
 )
 from .evidence import audit_evidence_ledger, load_evidence_ledger, write_starter_ledger
 from .mcp_server import render_agent_config, run_stdio_server
@@ -149,7 +155,7 @@ def _resolve_optional_companion_files(
     cfg: PaperRigorConfig,
     cfg_path: Path | None,
     fallback_dir: Path,
-) -> tuple[list | None, str | None, str | None, str | None, str | None]:
+) -> tuple[list | None, str | None, str | None, str | None, str | None, str | None, str | None, str | None]:
     bib_entries = None
     if getattr(args, "bib", None):
         bib_entries = parse_bibtex_file(_require_file(args.bib, "BibTeX"))
@@ -215,7 +221,55 @@ def _resolve_optional_companion_files(
                 file=sys.stderr,
             )
 
-    return bib_entries, term_path, ledger_path, reading_notes_path, data_claims_path
+    metrics_path: str | None = None
+    if getattr(args, "metrics", None):
+        metrics_path = str(_require_file(args.metrics, "Metrics JSON"))
+    elif cfg.metrics_file:
+        resolved_m = _resolve_config_relative(cfg.metrics_file, cfg_path, fallback_dir)
+        if resolved_m is not None:
+            metrics_path = str(resolved_m)
+        else:
+            print(
+                f"Warning: configured metrics_file '{cfg.metrics_file}' was not found; skipping L1 metrics.json check.",
+                file=sys.stderr,
+            )
+
+    recman_bridge_path: str | None = None
+    if getattr(args, "recman_bridge", None):
+        recman_bridge_path = str(_require_file(args.recman_bridge, "recman bridge"))
+    elif cfg.recman_bridge_file:
+        resolved_brg = _resolve_config_relative(cfg.recman_bridge_file, cfg_path, fallback_dir)
+        if resolved_brg is not None:
+            recman_bridge_path = str(resolved_brg)
+        else:
+            print(
+                f"Warning: configured recman_bridge_file '{cfg.recman_bridge_file}' was not found; skipping recman bridge check.",
+                file=sys.stderr,
+            )
+
+    recman_root_path: str | None = None
+    if getattr(args, "recman_root", None):
+        recman_root_path = str(_require_path_exists(args.recman_root, "recman root"))
+    elif cfg.recman_root:
+        resolved_rr = _resolve_config_relative(cfg.recman_root, cfg_path, fallback_dir, allow_dir=True)
+        if resolved_rr is not None:
+            recman_root_path = str(resolved_rr)
+        else:
+            print(
+                f"Warning: configured recman_root '{cfg.recman_root}' was not found; skipping live SHA-256 bridge hash check.",
+                file=sys.stderr,
+            )
+
+    return (
+        bib_entries,
+        term_path,
+        ledger_path,
+        reading_notes_path,
+        data_claims_path,
+        metrics_path,
+        recman_bridge_path,
+        recman_root_path,
+    )
 
 
 def _cmd_check(args: argparse.Namespace) -> int:
@@ -226,9 +280,16 @@ def _cmd_check(args: argparse.Namespace) -> int:
     fail_on = normalize_fail_on(args.fail_on if args.fail_on is not None else cfg.fail_on)
 
     ms = parse_manuscript(ms_path)
-    bib_entries, term_path, ledger_path, reading_notes_path, data_claims_path = _resolve_optional_companion_files(
-        args, cfg, cfg_path, ms_path.parent
-    )
+    (
+        bib_entries,
+        term_path,
+        ledger_path,
+        reading_notes_path,
+        data_claims_path,
+        metrics_path,
+        recman_bridge_path,
+        recman_root_path,
+    ) = _resolve_optional_companion_files(args, cfg, cfg_path, ms_path.parent)
 
     report = audit_manuscript(
         ms,
@@ -239,6 +300,12 @@ def _cmd_check(args: argparse.Namespace) -> int:
         ledger_path=ledger_path,
         reading_notes_path=reading_notes_path,
         data_claims_path=data_claims_path,
+        focus=getattr(args, "focus", None),
+        metrics_path=metrics_path,
+        recman_bridge_path=recman_bridge_path,
+        recman_root=recman_root_path,
+        recman_bridge_scope=getattr(args, "bridge_scope", None),
+        recman_bridge_max_age_hours=getattr(args, "bridge_max_age_hours", None),
     )
     rendered = render_report(report, args.format)
     _emit_output(rendered, args.output)
@@ -310,11 +377,19 @@ def _cmd_bib(args: argparse.Namespace) -> int:
         net_audit = online_summary.get("network_audit", {})
         report.metrics["online_verification"] = counts
         report.metrics["network_audit"] = net_audit
+        if "verification_coverage" in online_summary:
+            report.metrics["verification_coverage"] = online_summary["verification_coverage"]
         if counts.get("unverified", 0) > 0:
             print(
                 f"Warning: Online DOI verification could not reach Crossref/OpenAlex for "
                 f"{counts['unverified']} entry/entries (network_status={net_audit.get('network_status', 'unknown')}; "
                 f"BIB-016 emitted). BIB-013/014/015 were NOT confirmed for unreachable DOIs.",
+                file=sys.stderr,
+            )
+        if counts.get("skipped_missing_doi", 0) > 0:
+            print(
+                f"Notice: {counts['skipped_missing_doi']} journal/conference entry/entries had no DOI "
+                f"(BIB-017 P2 blind spot; NOT flagged as fake, NOT verified).",
                 file=sys.stderr,
             )
 
@@ -543,10 +618,27 @@ def _cmd_rebuttal(args: argparse.Namespace) -> int:
 def _cmd_data(args: argparse.Namespace) -> int:
     action = getattr(args, "data_action", None)
 
+    if action == "audit-sheet":
+        ms_path = _require_file(args.manuscript, "Manuscript")
+        ms = parse_manuscript(ms_path)
+        sheet = build_data_audit_sheet(ms, target_name=str(ms_path))
+        rendered = render_data_audit_sheet(sheet, fmt=args.format)
+        _emit_output(rendered, args.output)
+        print(
+            f"Extracted {sheet['total_items']} high-risk quantitative item(s) for manual verification "
+            f"(filtered {sheet['filtered_noise_count']} noise token(s)).",
+            file=sys.stderr,
+        )
+        return 0
+
     if action == "init":
         out = Path(args.output_path)
         if out.exists() and out.is_dir():
             raise ValueError(f"Output path is a directory, not a file: {out}")
+        if getattr(args, "metrics", False):
+            write_starter_metrics_json(out)
+            print(f"Created starter minimal L1 metrics.json at {out}", file=sys.stderr)
+            return 0
         is_empty = bool(getattr(args, "empty", False))
         write_starter_data_claims(out, empty=is_empty)
         kind = "header-only canonical" if is_empty else "starter"
@@ -572,6 +664,33 @@ def _cmd_data(args: argparse.Namespace) -> int:
         return 0
 
     if action == "check":
+        if getattr(args, "metrics", None):
+            m_path = _require_file(args.metrics, "Metrics JSON")
+            if not args.manuscript:
+                print("Error: `data check --metrics <metrics.json>` requires --manuscript <path>.", file=sys.stderr)
+                return 2
+            ms_path = _require_file(args.manuscript, "Manuscript")
+            cfg, _cfg_path = _auto_discover_config(args.config, m_path.parent, args.no_config)
+            fail_on = normalize_fail_on(args.fail_on if args.fail_on is not None else cfg.fail_on)
+            specs = load_metrics_json(m_path)
+            ms = parse_manuscript(ms_path)
+            report = audit_metrics_json(
+                specs,
+                ms,
+                target_name=str(m_path),
+                disabled_rules=cfg.disabled_rules,
+            )
+            rendered = render_report(report, args.format)
+            _emit_output(rendered, args.output)
+            return 1 if report.exceeds_threshold(fail_on) else 0
+
+        if not args.data_claims:
+            print(
+                "Error: specify a data_claims.csv path or pass --metrics <metrics.json> --manuscript <path>.",
+                file=sys.stderr,
+            )
+            return 2
+
         dc_path = _require_file(args.data_claims, "Data claims")
         cfg, _cfg_path = _auto_discover_config(args.config, dc_path.parent, args.no_config)
         fail_on = normalize_fail_on(args.fail_on if args.fail_on is not None else cfg.fail_on)
@@ -589,8 +708,53 @@ def _cmd_data(args: argparse.Namespace) -> int:
         _emit_output(rendered, args.output)
         return 1 if report.exceeds_threshold(fail_on) else 0
 
-    print("Error: choose `data check`, `data scaffold`, or `data init` (run `paperrigor data --help`).", file=sys.stderr)
+    print(
+        "Error: choose `data audit-sheet`, `data check`, `data scaffold`, or `data init` (run `paperrigor data --help`).",
+        file=sys.stderr,
+    )
     return 2
+
+
+def _cmd_bridge(args: argparse.Namespace) -> int:
+    action = getattr(args, "bridge_action", None)
+    if action != "check":
+        print("Error: choose `bridge check <evidence_bridge.csv>` (run `paperrigor bridge --help`).", file=sys.stderr)
+        return 2
+
+    brg_path = _require_file(args.bridge_file, "recman bridge")
+    cfg, _cfg_path = _auto_discover_config(args.config, brg_path.parent, args.no_config)
+    fail_on = normalize_fail_on(args.fail_on if args.fail_on is not None else cfg.fail_on)
+
+    rows, meta = load_recman_bridge(brg_path)
+    ms_path = _require_file(args.manuscript, "Manuscript") if args.manuscript else None
+    ms = parse_manuscript(ms_path) if ms_path else None
+    ledger_rows = load_evidence_ledger(_require_file(args.ledger, "Evidence ledger")) if args.ledger else None
+    dc_rows = load_data_claims(_require_file(args.data_claims, "Data claims")) if args.data_claims else None
+    recman_root = (
+        str(_require_path_exists(args.recman_root, "recman root"))
+        if args.recman_root
+        else (cfg.recman_root or None)
+    )
+    scope = args.scope or cfg.recman_bridge_scope or "auto"
+    max_age = args.max_age_hours if args.max_age_hours is not None else cfg.recman_bridge_max_age_hours
+
+    report = audit_recman_bridge(
+        rows,
+        bridge_meta=meta,
+        bridge_path=brg_path,
+        manuscript=ms,
+        manuscript_path=ms_path,
+        ledger_rows=ledger_rows,
+        data_claim_rows=dc_rows,
+        recman_root=recman_root,
+        scope=scope,
+        max_age_hours=max_age,
+        target_name=str(brg_path),
+        disabled_rules=cfg.disabled_rules,
+    )
+    rendered = render_report(report, args.format)
+    _emit_output(rendered, args.output)
+    return 1 if report.exceeds_threshold(fail_on) else 0
 
 
 def _cmd_checklist(args: argparse.Namespace) -> int:
@@ -603,9 +767,16 @@ def _cmd_checklist(args: argparse.Namespace) -> int:
     if args.manuscript:
         ms_path = _require_file(args.manuscript, "Manuscript")
         ms = parse_manuscript(ms_path)
-        bib_entries, term_path, ledger_path, reading_notes_path, data_claims_path = _resolve_optional_companion_files(
-            args, cfg, cfg_path, ms_path.parent
-        )
+        (
+            bib_entries,
+            term_path,
+            ledger_path,
+            reading_notes_path,
+            data_claims_path,
+            metrics_path,
+            recman_bridge_path,
+            recman_root_path,
+        ) = _resolve_optional_companion_files(args, cfg, cfg_path, ms_path.parent)
         report = audit_manuscript(
             ms,
             profile_name=profile_name,
@@ -615,6 +786,9 @@ def _cmd_checklist(args: argparse.Namespace) -> int:
             ledger_path=ledger_path,
             reading_notes_path=reading_notes_path,
             data_claims_path=data_claims_path,
+            metrics_path=metrics_path,
+            recman_bridge_path=recman_bridge_path,
+            recman_root=recman_root_path,
         )
 
     if args.rebuttal:
@@ -773,7 +947,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="paperrigor",
         description=(
             "PaperRigor — Local-first, agent-native bilingual (EN/ZH) reading-to-writing "
-            "scientific rigor, provenance, BibTeX, rebuttal, and MCP workbench."
+            "scientific rigor, provenance, BibTeX, revision consistency, rebuttal, and MCP workbench."
         ),
     )
     parser.add_argument("--version", action="version", version=f"paperrigor {__version__}")
@@ -785,19 +959,51 @@ def build_parser() -> argparse.ArgumentParser:
     p_check.add_argument("--bib", help="Optional path to .bib bibliography file for cross-checking.")
     p_check.add_argument("--ledger", help="Optional path to Claim-Evidence Provenance Ledger CSV.")
     p_check.add_argument(
+        "--metrics",
+        help="Optional path to minimal L1 metrics.json for zero-CSV pr:metric=KEY verification.",
+    )
+    p_check.add_argument(
         "--data-claims",
         help="Optional opt-in path to data_claims.csv for DAT-001..006 quantitative claim-vs-source verification.",
+    )
+    p_check.add_argument(
+        "--recman-bridge",
+        help="Optional path to decoupled recman evidence_bridge.csv snapshot (BRG-001..004).",
+    )
+    p_check.add_argument(
+        "--recman-root",
+        help="Optional read-only recman workspace root for live SHA-256 verification of joined bridge artifacts.",
+    )
+    p_check.add_argument(
+        "--bridge-scope",
+        choices=sorted(VALID_BRIDGE_SCOPES),
+        default=None,
+        help="recman bridge audit scope: auto (manuscript-scoped when manuscript present), manuscript, or project.",
+    )
+    p_check.add_argument(
+        "--bridge-max-age-hours",
+        type=float,
+        default=None,
+        help="Warn via BRG-004 if recman bridge snapshot is older than this many hours (default: 168).",
     )
     p_check.add_argument("--terminology", help="Optional path to terminology.csv glossary.")
     p_check.add_argument(
         "--reading-notes",
-        help="Optional Markdown file or directory of Zotero/Obsidian reading notes for CIT-005 epistemic alignment.",
+        "--citation-strength",
+        dest="reading_notes",
+        help="Optional Markdown file/directory of reading notes OR 3-column citation_strength.csv for CIT-005.",
     )
     p_check.add_argument(
         "--profile",
         choices=sorted(PROFILES),
         default=None,
-        help="Journal or thesis profile (default: from config or 'general').",
+        help="Journal, thesis, or ai_draft profile (default: from config or 'general').",
+    )
+    p_check.add_argument(
+        "--focus",
+        choices=sorted(VALID_FOCUS),
+        default=None,
+        help="Output focus: 'all' or 'ai_risks' (folds low-value surface alerts; default for profile='ai_draft').",
     )
     p_check.add_argument("--config", help="Path to paperrigor.toml or JSON config file.")
     p_check.add_argument("--no-config", action="store_true", help="Ignore auto-discovered paperrigor.toml.")
@@ -874,7 +1080,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_bib.add_argument(
         "--verify-online",
         action="store_true",
-        help="Explicit opt-in: verify public DOIs via Crossref & OpenAlex (BIB-013..016). Sends ONLY DOIs, never manuscript text.",
+        help="Explicit opt-in: verify public DOIs via Crossref & OpenAlex (BIB-013..017). Sends ONLY DOIs, never manuscript text.",
     )
     p_bib.add_argument("--cache", help="With --verify-online, path to a local JSON cache file.")
     p_bib.add_argument("--mailto", help="With --verify-online, optional polite-pool contact email for Crossref User-Agent.")
@@ -908,17 +1114,30 @@ def build_parser() -> argparse.ArgumentParser:
     p_ev.add_argument("--fail-on", choices=("P0", "P1", "P2", "none"), default=None)
     p_ev.set_defaults(func=_cmd_evidence)
 
-    # data (opt-in quantitative claim-vs-source verification)
+    # data (L0 zero-CSV audit-sheet, L1 minimal metrics.json, L2 opt-in data_claims.csv)
     p_data = sub.add_parser(
         "data",
-        help="Opt-in quantitative claim-vs-source verification against local CSV/TSV/JSON tables (DAT-001..006).",
+        help="Quantitative claim verification ladder: L0 zero-CSV audit-sheet, L1 metrics.json, and L2 data_claims.csv (DAT-001..006).",
     )
     p_data.set_defaults(func=_cmd_data, data_action=None)
     data_sub = p_data.add_subparsers(dest="data_action")
 
-    p_d_chk = data_sub.add_parser("check", help="Audit explicitly bound quantitative claims in data_claims.csv against local data tables and optional manuscript.")
-    p_d_chk.add_argument("data_claims", help="Path to data_claims.csv manifest.")
-    p_d_chk.add_argument("--manuscript", help="Optional .tex or .md manuscript file containing '%% pr:claim=ID' / '<!-- pr:claim=ID -->' tags or anchors.")
+    p_d_sheet = data_sub.add_parser(
+        "audit-sheet",
+        help="Zero-CSV L0: extract high-risk numbers (n, mean +/- SD, %%, p-values, units) from a manuscript into a 5-min manual checklist.",
+    )
+    p_d_sheet.add_argument("manuscript", help="Path to .tex or .md manuscript file.")
+    p_d_sheet.add_argument("--format", choices=("markdown", "csv", "json"), default="markdown", help="Checklist format (default: markdown).")
+    p_d_sheet.add_argument("-o", "--output", help="Write checklist to file instead of stdout.")
+    p_d_sheet.set_defaults(func=_cmd_data)
+
+    p_d_chk = data_sub.add_parser(
+        "check",
+        help="Audit quantitative claims using L2 data_claims.csv OR L1 --metrics <metrics.json> --manuscript <path>.",
+    )
+    p_d_chk.add_argument("data_claims", nargs="?", help="Path to L2 data_claims.csv manifest (omit when using --metrics).")
+    p_d_chk.add_argument("--metrics", help="Path to L1 minimal metrics.json (requires --manuscript).")
+    p_d_chk.add_argument("--manuscript", help="Optional .tex or .md manuscript file containing pr:claim=ID / pr:metric=KEY tags or anchors.")
     p_d_chk.add_argument("--base-dir", help="Workspace root for resolving relative source_file paths (default: data_claims.csv directory).")
     p_d_chk.add_argument("--config", help="Path to paperrigor.toml or JSON config file.")
     p_d_chk.add_argument("--no-config", action="store_true", help="Ignore auto-discovered paperrigor.toml.")
@@ -939,10 +1158,48 @@ def build_parser() -> argparse.ArgumentParser:
     p_d_scaf.add_argument("-o", "--output", help="Write scaffolded data_claims.csv to file instead of stdout.")
     p_d_scaf.set_defaults(func=_cmd_data)
 
-    p_d_init = data_sub.add_parser("init", help="Write a starter or header-only canonical data_claims.csv template.")
-    p_d_init.add_argument("output_path", help="Destination path for data_claims.csv.")
-    p_d_init.add_argument("--empty", action="store_true", help="Write only the 13-column canonical header without starter rows.")
+    p_d_init = data_sub.add_parser("init", help="Write a starter data_claims.csv (or --metrics starter metrics.json) template.")
+    p_d_init.add_argument("output_path", help="Destination path for data_claims.csv or metrics.json.")
+    p_d_init.add_argument("--empty", action="store_true", help="Write only the 13-column canonical data_claims.csv header without starter rows.")
+    p_d_init.add_argument("--metrics", action="store_true", help="Write a starter minimal L1 metrics.json template instead of data_claims.csv.")
     p_d_init.set_defaults(func=_cmd_data)
+
+    # bridge (decoupled recman evidence_bridge.csv verifier)
+    p_brg = sub.add_parser(
+        "bridge",
+        help="Verify a decoupled recman evidence_bridge.csv snapshot against a manuscript, ledger, or recman workspace (BRG-001..004).",
+    )
+    p_brg.set_defaults(func=_cmd_bridge, bridge_action=None)
+    brg_sub = p_brg.add_subparsers(dest="bridge_action")
+
+    p_b_chk = brg_sub.add_parser("check", help="Audit an exported recman evidence_bridge.csv snapshot (BRG-001..004).")
+    p_b_chk.add_argument("bridge_file", help="Path to evidence_bridge.csv snapshot.")
+    p_b_chk.add_argument("--manuscript", help="Optional manuscript (.tex/.md) to scope and join bridge records.")
+    p_b_chk.add_argument("--ledger", help="Optional evidence_ledger.csv to join recman:/file:/claim_id references.")
+    p_b_chk.add_argument("--data-claims", help="Optional data_claims.csv to join source_file == rel_path.")
+    p_b_chk.add_argument("--recman-root", help="Optional read-only recman workspace root for live SHA-256 hash verification.")
+    p_b_chk.add_argument(
+        "--scope",
+        choices=sorted(VALID_BRIDGE_SCOPES),
+        default=None,
+        help="Bridge scope: auto (manuscript-scoped when context provided), manuscript, or project.",
+    )
+    p_b_chk.add_argument(
+        "--max-age-hours",
+        type=float,
+        default=None,
+        help="Maximum bridge snapshot age in hours before BRG-004 warning (default: 168).",
+    )
+    p_b_chk.add_argument("--config", help="Path to paperrigor.toml or JSON config file.")
+    p_b_chk.add_argument("--no-config", action="store_true", help="Ignore auto-discovered paperrigor.toml.")
+    p_b_chk.add_argument(
+        "--format",
+        choices=("text", "markdown", "html", "json", "sarif"),
+        default="text",
+    )
+    p_b_chk.add_argument("-o", "--output", help="Write report to file instead of stdout.")
+    p_b_chk.add_argument("--fail-on", choices=("P0", "P1", "P2", "none"), default=None)
+    p_b_chk.set_defaults(func=_cmd_bridge)
 
     # rebuttal
     p_reb = sub.add_parser("rebuttal", help="Scaffold or audit point-by-point peer-review response letters.")
@@ -984,9 +1241,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_chk.add_argument("--manuscript", help="Optional manuscript to auto-populate automated check statuses.")
     p_chk.add_argument("--bib", help="Optional .bib file (used with --manuscript).")
     p_chk.add_argument("--ledger", help="Optional evidence ledger CSV (used with --manuscript).")
+    p_chk.add_argument("--metrics", help="Optional L1 metrics.json (used with --manuscript).")
     p_chk.add_argument("--data-claims", help="Optional opt-in quantitative data_claims.csv (used with --manuscript).")
+    p_chk.add_argument("--recman-bridge", help="Optional recman evidence_bridge.csv (used with --manuscript).")
+    p_chk.add_argument("--recman-root", help="Optional recman workspace root (used with --recman-bridge).")
     p_chk.add_argument("--terminology", help="Optional terminology CSV (used with --manuscript).")
-    p_chk.add_argument("--reading-notes", help="Optional reading notes file or directory (used with --manuscript).")
+    p_chk.add_argument(
+        "--reading-notes",
+        "--citation-strength",
+        dest="reading_notes",
+        help="Optional reading notes file/dir or citation_strength.csv (used with --manuscript).",
+    )
     p_chk.add_argument("--rebuttal", help="Optional rebuttal letter to auto-verify CK-15.")
     p_chk.add_argument("--comments", help="Optional reviewer comments file (used with --rebuttal).")
     p_chk.add_argument("--config", help="Path to paperrigor.toml or JSON config file.")
