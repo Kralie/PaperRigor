@@ -27,10 +27,12 @@ from .data_claims import (
     write_starter_data_claims,
     write_starter_metrics_json,
 )
+from .diff_engine import compare_manuscripts, render_diff_text
 from .evidence import audit_evidence_ledger, load_evidence_ledger, write_starter_ledger
 from .mcp_server import render_agent_config, run_stdio_server
 from .models import AuditReport
 from .parsers import parse_manuscript
+from .pdf_extract import extract_pdf_file, extract_pdf_reading_cards
 from .phrasebank import PHRASEBANK
 from .profiles import PROFILES
 from .reading import (
@@ -41,10 +43,16 @@ from .reading import (
     render_reading_note_template,
 )
 from .reading_bank import EPISTEMIC_SCALE, READING_EXAMPLES_BANK
-from .rebuttal import audit_rebuttal, parse_reviewer_comments, scaffold_response_letter
+from .rebuttal import (
+    audit_rebuttal,
+    parse_docx_advisor_comments,
+    parse_reviewer_comments,
+    scaffold_response_letter,
+)
 from .reporters import render_report
 from .rules import EXTRA_RULES_CATALOG, REGISTRY, audit_manuscript, get_all_rules_catalog
 from .scaffold import init_workspace
+from .synthesis import synthesize_reading_cards
 
 
 
@@ -471,19 +479,40 @@ def _cmd_read(args: argparse.Namespace) -> int:
     action = getattr(args, "read_action", None)
 
     if action == "decode":
+        pdf_doc = None
         if args.text:
             text = args.text
             target = "<inline>"
         elif args.source:
             src_path = _require_file(args.source, "Reading excerpt")
-            text = _read_text_safe(src_path)
             target = str(src_path)
+            if src_path.suffix.lower() == ".pdf":
+                pdf_doc = extract_pdf_file(src_path)
+                for w in pdf_doc.warnings:
+                    print(f"Warning: {w}", file=sys.stderr)
+                text = "\n\n".join(p.text for p in pdf_doc.pages if p.text.strip())
+                if not text.strip():
+                    print(
+                        f"Warning: PDF extraction quality is '{pdf_doc.extraction_quality}' with no selectable text.",
+                        file=sys.stderr,
+                    )
+            else:
+                text = _read_text_safe(src_path)
         else:
             print("Error: provide a file path or --text '...' to decode.", file=sys.stderr)
             return 2
 
         if args.format == "json":
             decoded = decode_academic_text(text, target_name=target)
+            if pdf_doc is not None:
+                cards = extract_pdf_reading_cards(pdf_doc)
+                decoded["pdf_diagnostics"] = {
+                    "backend": pdf_doc.backend,
+                    "extraction_quality": pdf_doc.extraction_quality,
+                    "total_pages": pdf_doc.total_pages,
+                    "warnings": pdf_doc.warnings,
+                }
+                decoded["cards"] = [c.to_dict() for c in cards]
             _emit_output(json.dumps(decoded, indent=2, ensure_ascii=False), args.output)
             return 0
         if args.format in ("markdown", "html", "sarif"):
@@ -532,6 +561,87 @@ def _cmd_read(args: argparse.Namespace) -> int:
         _emit_output("\n".join(lines) + "\n", args.output)
         return 0
 
+    if action == "synthesize":
+        cards = []
+        pdf_diags: list[dict] = []
+        for raw_p in args.paths:
+            p = _require_path_exists(raw_p, "Reading input")
+            if p.is_file() and p.suffix.lower() == ".pdf":
+                pdoc = extract_pdf_file(p)
+                pdf_diags.append(
+                    {
+                        "file": str(p),
+                        "backend": pdoc.backend,
+                        "extraction_quality": pdoc.extraction_quality,
+                        "total_pages": pdoc.total_pages,
+                        "warnings": pdoc.warnings,
+                    }
+                )
+                for w in pdoc.warnings:
+                    print(f"Warning ({p.name}): {w}", file=sys.stderr)
+                cards.extend(extract_pdf_reading_cards(pdoc))
+            else:
+                cards.extend(load_reading_cards(p))
+
+        bib_entries = parse_bibtex_file(_require_file(args.bib, "BibTeX")) if getattr(args, "bib", None) else None
+        paper_links: dict[str, str] = {}
+        for spec in getattr(args, "link", None) or []:
+            if "=" not in spec:
+                raise ValueError(f"Invalid --link '{spec}'. Expected format SOURCE_OR_KEY=TARGET_KEY.")
+            lhs, rhs = spec.split("=", 1)
+            lhs = lhs.strip()
+            rhs = rhs.strip()
+            if not lhs:
+                raise ValueError(f"Invalid --link '{spec}': left-hand source/key cannot be empty.")
+            paper_links[lhs] = rhs
+        allow_auto_link = not bool(getattr(args, "no_auto_link", False))
+        result = synthesize_reading_cards(
+            cards,
+            bib_entries=bib_entries,
+            lang=args.lang,
+            paper_links=paper_links or None,
+            allow_auto_link=allow_auto_link,
+        )
+        if pdf_diags:
+            result["pdf_diagnostics"] = pdf_diags
+
+        if getattr(args, "matrix_csv", None):
+            out_m = Path(args.matrix_csv)
+            out_m.parent.mkdir(parents=True, exist_ok=True)
+            out_m.write_text(result["matrix_csv"], encoding="utf-8")
+            print(f"Wrote Synthesis Matrix CSV to {out_m}", file=sys.stderr)
+
+        if getattr(args, "strength_out", None):
+            out_s = Path(args.strength_out)
+            out_s.parent.mkdir(parents=True, exist_ok=True)
+            out_s.write_text(result["citation_strength_csv"], encoding="utf-8")
+            print(f"Wrote 3-column citation_strength.csv to {out_s}", file=sys.stderr)
+
+        fmt = args.format
+        if fmt == "json":
+            _emit_output(json.dumps(result, indent=2, ensure_ascii=False), args.output)
+        elif fmt == "matrix":
+            _emit_output(result["matrix_markdown"], args.output)
+        elif fmt == "csv":
+            _emit_output(result["matrix_csv"], args.output)
+        elif fmt == "strength":
+            _emit_output(result["citation_strength_csv"], args.output)
+        else:
+            _emit_output(result["outline_markdown"], args.output)
+
+        s = result["summary"]
+        extra = ""
+        if s.get("auto_linked_count"):
+            extra += f" ({s['auto_linked_count']} auto-linked)"
+        if s.get("ambiguous_link_count"):
+            extra += f" [{s['ambiguous_link_count']} ambiguous — kept separate; pass --link SOURCE=KEY to bind]"
+        print(
+            f"Synthesized {s['card_count']} reading card(s) across {s['paper_count']} paper(s) "
+            f"into {s['theme_count']} thematic section(s){extra}.",
+            file=sys.stderr,
+        )
+        return 0
+
     if action == "note":
         note_md = render_reading_note_template(
             citekey=args.citekey,
@@ -573,13 +683,50 @@ def _cmd_read(args: argparse.Namespace) -> int:
         _emit_output("\n".join(lines), args.output)
         return 0
 
-    print("Error: choose `read decode`, `read import`, `read note`, or `read bank`.", file=sys.stderr)
+    print("Error: choose `read decode`, `read import`, `read synthesize`, `read note`, or `read bank`.", file=sys.stderr)
     return 2
+
+
+def _cmd_diff(args: argparse.Namespace) -> int:
+    old_path = _require_file(args.old_manuscript, "Old manuscript")
+    new_path = _require_file(args.new_manuscript, "New manuscript")
+    old_ms = parse_manuscript(old_path)
+    new_ms = parse_manuscript(new_path)
+    diff_res = compare_manuscripts(
+        old_ms,
+        new_ms,
+        old_label=old_path.name,
+        new_label=new_path.name,
+        lang=args.lang,
+    )
+    if getattr(args, "summary_output", None):
+        out_sum = Path(args.summary_output)
+        out_sum.parent.mkdir(parents=True, exist_ok=True)
+        out_sum.write_text(diff_res["advisor_summary_markdown"], encoding="utf-8")
+        print(f"Wrote Advisor Revision Summary to {out_sum}", file=sys.stderr)
+    if args.format == "json":
+        _emit_output(json.dumps(diff_res, indent=2, ensure_ascii=False), args.output)
+    elif args.format == "markdown":
+        _emit_output(diff_res["advisor_summary_markdown"], args.output)
+    else:
+        _emit_output(render_diff_text(diff_res), args.output)
+    return 0
 
 
 def _cmd_rebuttal(args: argparse.Namespace) -> int:
     if args.rebuttal_action == "scaffold":
-        comments_path = _require_file(args.comments, "Reviewer comments")
+        comments_path = _require_file(args.comments, "Reviewer/advisor comments")
+        if comments_path.suffix.lower() == ".docx":
+            parsed, raw_docx, _meta = parse_docx_advisor_comments(comments_path)
+            if not parsed:
+                print(f"Warning: no Word margin comments found in {comments_path}.", file=sys.stderr)
+            letter = scaffold_response_letter(parsed, lang=args.lang)
+            _emit_output(letter, args.output)
+            print(
+                f"Scaffolded response letter for {len(parsed)} Word advisor comment(s) from {comments_path.name}.",
+                file=sys.stderr,
+            )
+            return 0
         comments_text = _read_text_safe(comments_path)
         parsed = parse_reviewer_comments(comments_text)
         letter = scaffold_response_letter(parsed, lang=args.lang)
@@ -595,14 +742,19 @@ def _cmd_rebuttal(args: argparse.Namespace) -> int:
         fail_on = normalize_fail_on(args.fail_on if args.fail_on is not None else cfg.fail_on)
         resp_text = _read_text_safe(resp_path)
         comments_text = None
+        expected_comments = None
         if args.comments:
-            cpath = _require_file(args.comments, "Reviewer comments")
-            comments_text = _read_text_safe(cpath)
+            cpath = _require_file(args.comments, "Reviewer/advisor comments")
+            if cpath.suffix.lower() == ".docx":
+                expected_comments, _, _ = parse_docx_advisor_comments(cpath)
+            else:
+                comments_text = _read_text_safe(cpath)
         ms = parse_manuscript(_require_file(args.manuscript, "Manuscript")) if args.manuscript else None
         report = audit_rebuttal(
             resp_text,
             response_file=str(resp_path),
             comments_text=comments_text,
+            expected_comments=expected_comments,
             revised_manuscript=ms,
             max_line_override=args.max_line,
             disabled_rules=cfg.disabled_rules,
@@ -954,8 +1106,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command")
 
     # check
-    p_check = sub.add_parser("check", help="Audit a LaTeX (.tex) or Markdown (.md) manuscript.")
-    p_check.add_argument("manuscript", help="Path to main .tex or .md manuscript file.")
+    p_check = sub.add_parser("check", help="Audit a Word (.docx), LaTeX (.tex), or Markdown (.md) manuscript.")
+    p_check.add_argument("manuscript", help="Path to main .docx, .tex, or .md manuscript file.")
     p_check.add_argument("--bib", help="Optional path to .bib bibliography file for cross-checking.")
     p_check.add_argument("--ledger", help="Optional path to Claim-Evidence Provenance Ledger CSV.")
     p_check.add_argument(
@@ -991,7 +1143,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--reading-notes",
         "--citation-strength",
         dest="reading_notes",
-        help="Optional Markdown file/directory of reading notes OR 3-column citation_strength.csv for CIT-005.",
+        help="Optional PDF/Markdown reading notes, folder, OR 3-column citation_strength.csv for CIT-005.",
     )
     p_check.add_argument(
         "--profile",
@@ -1022,16 +1174,38 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_check.set_defaults(func=_cmd_check)
 
+    # diff (v1 vs v2 across .docx / .md / .tex)
+    p_diff = sub.add_parser(
+        "diff",
+        help="Compare two manuscript revisions (v1 vs v2 across .docx/.md/.tex) for numeric drift, citation changes, and tone upgrades.",
+    )
+    p_diff.add_argument("old_manuscript", help="Path to earlier draft (.docx, .md, or .tex).")
+    p_diff.add_argument("new_manuscript", help="Path to revised draft (.docx, .md, or .tex).")
+    p_diff.add_argument("--lang", choices=("en", "zh"), default="en", help="Summary language for Markdown export (default: en).")
+    p_diff.add_argument(
+        "--format",
+        choices=("text", "markdown", "json"),
+        default="text",
+        help="Diff output format: text, markdown (advisor revision summary), or json (default: text).",
+    )
+    p_diff.add_argument("-o", "--output", help="Write diff output to file instead of stdout.")
+    p_diff.add_argument(
+        "--summary-output",
+        metavar="MD",
+        help="Also write the copy-ready Markdown Advisor Revision Summary to a file.",
+    )
+    p_diff.set_defaults(func=_cmd_diff)
+
     # read
     p_read = sub.add_parser(
         "read",
-        help="Decode academic text (L1-L5 epistemic scale), import Zotero/Obsidian notes, scaffold 3-layer notes, or browse examples.",
+        help="Decode PDFs/academic text (L1-L5), import Zotero/Obsidian notes, synthesize review matrix/outline, or scaffold notes.",
     )
     p_read.set_defaults(func=_cmd_read, read_action=None)
     read_sub = p_read.add_subparsers(dest="read_action")
 
-    p_r_dec = read_sub.add_parser("decode", help="Decode academic sentences/excerpts for epistemic level and RDG-001..006 boundary traps.")
-    p_r_dec.add_argument("source", nargs="?", help="Path to a text/Markdown excerpt file.")
+    p_r_dec = read_sub.add_parser("decode", help="Decode academic sentences, excerpts, or local PDFs for L1-L5 strength and RDG-001..006 traps.")
+    p_r_dec.add_argument("source", nargs="?", help="Path to a .pdf, .md, or .txt file.")
     p_r_dec.add_argument("--text", help="Inline academic sentence or excerpt to decode.")
     p_r_dec.add_argument(
         "--format",
@@ -1042,14 +1216,50 @@ def build_parser() -> argparse.ArgumentParser:
     p_r_dec.add_argument("-o", "--output", help="Write output to file instead of stdout.")
     p_r_dec.set_defaults(func=_cmd_read)
 
-    p_r_imp = read_sub.add_parser("import", help="Parse Zotero Markdown exports or Obsidian notes into ReadingCards and optionally export to evidence_ledger.csv.")
-    p_r_imp.add_argument("notes_path", help="Path to a Markdown reading note or directory of notes.")
+    p_r_imp = read_sub.add_parser("import", help="Parse PDFs, Zotero Markdown exports, or Obsidian notes into ReadingCards and optionally export to ledger CSV.")
+    p_r_imp.add_argument("notes_path", help="Path to a .pdf, .md reading note, or directory of PDFs/notes.")
     p_r_imp.add_argument("--citekey", help="Fallback BibTeX citekey when frontmatter omits citekey.")
     p_r_imp.add_argument("--to-ledger", metavar="CSV", help="Export/merge extracted claims into an evidence_ledger.csv file.")
     p_r_imp.add_argument("--append", action="store_true", help="With --to-ledger, merge/deduplicate into existing CSV instead of overwriting.")
     p_r_imp.add_argument("--format", choices=("text", "json"), default="text")
     p_r_imp.add_argument("-o", "--output", help="Write summary output to file instead of stdout.")
     p_r_imp.set_defaults(func=_cmd_read)
+
+    p_r_syn = read_sub.add_parser(
+        "synthesize",
+        help="Organize multiple PDFs or Zotero/Obsidian notes into a Literature Review Outline, Synthesis Matrix, and citation_strength.csv.",
+    )
+    p_r_syn.add_argument("paths", nargs="+", help="One or more .pdf files, .md note files, or directories.")
+    p_r_syn.add_argument("--bib", help="Optional .bib file to enrich authors, years, titles, and DOIs.")
+    p_r_syn.add_argument(
+        "--link",
+        action="append",
+        default=[],
+        metavar="SRC=KEY",
+        help="Explicitly bind a file or raw key to a target citekey (repeatable; use SRC= or SRC=__SEPARATE__ to keep separate).",
+    )
+    p_r_syn.add_argument(
+        "--no-auto-link",
+        action="store_true",
+        help="Disable BibTeX-free automatic linking of PDFs and matching notes.",
+    )
+    p_r_syn.add_argument("--lang", choices=("en", "zh"), default="en", help="Outline/matrix language (default: en).")
+    p_r_syn.add_argument(
+        "--format",
+        choices=("outline", "text", "matrix", "csv", "strength", "json"),
+        default="outline",
+        help="Output format: outline/text (Markdown), matrix (Markdown table), csv, strength (citation_strength.csv), or json.",
+    )
+    p_r_syn.add_argument("--matrix-csv", metavar="CSV", help="Also write the Synthesis Matrix CSV to a file.")
+    p_r_syn.add_argument(
+        "--strength-out",
+        "--strength-csv",
+        dest="strength_out",
+        metavar="CSV",
+        help="Also write 3-column citation_strength.csv for downstream CIT-005 checks.",
+    )
+    p_r_syn.add_argument("-o", "--output", help="Write synthesis output to file instead of stdout.")
+    p_r_syn.set_defaults(func=_cmd_read)
 
     p_r_note = read_sub.add_parser("note", help="Generate a durable plain-text 3-layer PhD reading note keyed by BibTeX citekey.")
     p_r_note.add_argument("citekey", help="BibTeX citation key (e.g., smith2023sensors).")
@@ -1069,7 +1279,7 @@ def build_parser() -> argparse.ArgumentParser:
     # bib
     p_bib = sub.add_parser("bib", help="Audit, safely normalize/fix, or optionally verify a BibTeX (.bib) file online.")
     p_bib.add_argument("bibfile", help="Path to .bib file.")
-    p_bib.add_argument("--manuscript", help="Optional manuscript (.tex/.md) to check missing/unused keys.")
+    p_bib.add_argument("--manuscript", help="Optional manuscript (.docx/.tex/.md) to check missing/unused keys.")
     p_bib.add_argument("--fix", action="store_true", help="Output safely normalized BibTeX instead of audit report.")
     p_bib.add_argument("--in-place", action="store_true", help="With --fix, atomically overwrite the input .bib file.")
     p_bib.add_argument(
@@ -1124,9 +1334,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_d_sheet = data_sub.add_parser(
         "audit-sheet",
-        help="Zero-CSV L0: extract high-risk numbers (n, mean +/- SD, %%, p-values, units) from a manuscript into a 5-min manual checklist.",
+        help="Zero-CSV L0: extract high-risk numbers (n, mean +/- SD, %%, p-values, units) from a .docx/.tex/.md manuscript into a 5-min manual checklist.",
     )
-    p_d_sheet.add_argument("manuscript", help="Path to .tex or .md manuscript file.")
+    p_d_sheet.add_argument("manuscript", help="Path to .docx, .tex, or .md manuscript file.")
     p_d_sheet.add_argument("--format", choices=("markdown", "csv", "json"), default="markdown", help="Checklist format (default: markdown).")
     p_d_sheet.add_argument("-o", "--output", help="Write checklist to file instead of stdout.")
     p_d_sheet.set_defaults(func=_cmd_data)
@@ -1137,7 +1347,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_d_chk.add_argument("data_claims", nargs="?", help="Path to L2 data_claims.csv manifest (omit when using --metrics).")
     p_d_chk.add_argument("--metrics", help="Path to L1 minimal metrics.json (requires --manuscript).")
-    p_d_chk.add_argument("--manuscript", help="Optional .tex or .md manuscript file containing pr:claim=ID / pr:metric=KEY tags or anchors.")
+    p_d_chk.add_argument("--manuscript", help="Optional .docx, .tex, or .md manuscript file containing pr:claim=ID / pr:metric=KEY tags or anchors.")
     p_d_chk.add_argument("--base-dir", help="Workspace root for resolving relative source_file paths (default: data_claims.csv directory).")
     p_d_chk.add_argument("--config", help="Path to paperrigor.toml or JSON config file.")
     p_d_chk.add_argument("--no-config", action="store_true", help="Ignore auto-discovered paperrigor.toml.")
@@ -1174,18 +1384,22 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_b_chk = brg_sub.add_parser("check", help="Audit an exported recman evidence_bridge.csv snapshot (BRG-001..004).")
     p_b_chk.add_argument("bridge_file", help="Path to evidence_bridge.csv snapshot.")
-    p_b_chk.add_argument("--manuscript", help="Optional manuscript (.tex/.md) to scope and join bridge records.")
+    p_b_chk.add_argument("--manuscript", help="Optional manuscript (.docx/.tex/.md) to scope and join bridge records.")
     p_b_chk.add_argument("--ledger", help="Optional evidence_ledger.csv to join recman:/file:/claim_id references.")
     p_b_chk.add_argument("--data-claims", help="Optional data_claims.csv to join source_file == rel_path.")
     p_b_chk.add_argument("--recman-root", help="Optional read-only recman workspace root for live SHA-256 hash verification.")
     p_b_chk.add_argument(
         "--scope",
+        "--bridge-scope",
+        dest="scope",
         choices=sorted(VALID_BRIDGE_SCOPES),
         default=None,
         help="Bridge scope: auto (manuscript-scoped when context provided), manuscript, or project.",
     )
     p_b_chk.add_argument(
         "--max-age-hours",
+        "--bridge-max-age-hours",
+        dest="max_age_hours",
         type=float,
         default=None,
         help="Maximum bridge snapshot age in hours before BRG-004 warning (default: 168).",
@@ -1202,20 +1416,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_b_chk.set_defaults(func=_cmd_bridge)
 
     # rebuttal
-    p_reb = sub.add_parser("rebuttal", help="Scaffold or audit point-by-point peer-review response letters.")
+    p_reb = sub.add_parser("rebuttal", help="Scaffold or audit point-by-point peer-review / Word advisor comment response letters.")
     p_reb.set_defaults(func=_cmd_rebuttal, rebuttal_action=None)
     reb_sub = p_reb.add_subparsers(dest="rebuttal_action")
 
-    p_reb_scaf = reb_sub.add_parser("scaffold", help="Generate a point-by-point response template from reviewer comments.")
-    p_reb_scaf.add_argument("comments", help="Path to plain-text or Markdown reviewer comments file.")
+    p_reb_scaf = reb_sub.add_parser("scaffold", help="Generate a point-by-point response template from reviewer comments (.txt/.md) OR Word advisor comments (.docx).")
+    p_reb_scaf.add_argument("comments", help="Path to reviewer comments (.txt/.md) or commented Word draft (.docx).")
     p_reb_scaf.add_argument("--lang", choices=("en", "zh"), default="en", help="Template language (default: en).")
     p_reb_scaf.add_argument("-o", "--output", help="Write template to file instead of stdout.")
     p_reb_scaf.set_defaults(func=_cmd_rebuttal)
 
-    p_reb_chk = reb_sub.add_parser("check", help="Audit a peer-review rebuttal letter for completeness, tone, and line bounds.")
+    p_reb_chk = reb_sub.add_parser("check", help="Audit a peer-review/advisor rebuttal letter for completeness, tone, and line bounds.")
     p_reb_chk.add_argument("response", help="Path to rebuttal Markdown/text file.")
-    p_reb_chk.add_argument("--comments", help="Optional original reviewer comments file to check 100%% coverage.")
-    p_reb_chk.add_argument("--manuscript", help="Optional revised manuscript to validate cited line numbers.")
+    p_reb_chk.add_argument("--comments", help="Optional original reviewer comments (.txt/.md) or commented Word draft (.docx) to check 100%% coverage.")
+    p_reb_chk.add_argument("--manuscript", help="Optional revised manuscript (.docx/.tex/.md) to validate cited line numbers.")
     p_reb_chk.add_argument(
         "--max-line",
         type=int,

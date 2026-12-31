@@ -818,11 +818,15 @@ def parse_markdown_text(text: str, filename: str = "<input.md>") -> ParsedManusc
 
 
 def parse_manuscript(path: str | Path, allow_external_includes: bool = False) -> ParsedManuscript:
-    """Auto-detect and parse a LaTeX (.tex) or Markdown (.md/.qmd/.txt) manuscript."""
+    """Auto-detect and parse a LaTeX (.tex), Markdown (.md/.qmd/.txt), or Word (.docx) manuscript."""
     p = Path(path)
     if not p.exists():
         raise FileNotFoundError(f"Manuscript not found: {p}")
     ext = p.suffix.lower()
     if ext in (".tex", ".ltx"):
         return parse_latex_file(p, allow_external_includes=allow_external_includes)
+    if ext == ".docx":
+        from .docx_parser import parse_docx_file
+
+        return parse_docx_file(p)
     return parse_markdown_text(p.read_text(encoding="utf-8-sig", errors="replace"), filename=str(p))

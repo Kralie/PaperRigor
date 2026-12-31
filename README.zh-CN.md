@@ -1,30 +1,41 @@
-# PaperRigor v0.8.1（简体中文说明）
+# PaperRigor v0.9.2（简体中文说明）
 
-**本地优先、Agent 原生的研究生科研质检工作台：做减法、聚焦 AI 辅助写作真实高风险——引文核验与语气偏移、无 CSV 改版自洽、5 分钟人工核对清单、可选定量核验与轻量 `recman` 桥接**
+**本地优先、面向真实研究生日常流程的科研精读、综述综合、稿件自查、改稿对比与导师批注回复工作台——直接从你手头已有的 PDF 论文、Word（`.docx`）/ Markdown / LaTeX 稿件与 Zotero/BibTeX 出发，无需任何 CSV 清单即可上手**
 
 [English README](README.md) · [简体中文说明](README.zh-CN.md) · [规则与期刊配置](docs/RULES_AND_PROFILES.md) · [安装与使用手册](docs/INSTALL_AND_USAGE.md) · [recman 轻量桥接契约](docs/RECMAN_BRIDGE_CONTRACT.md) · [许可证与合规说明](docs/LICENSING_AND_COMPLIANCE.md) · [Agent Skill](skills/paperrigor/SKILL.md)
 
 ---
 
-## 为什么做 v0.8.x 减法迭代？
+## v0.9.2 新版亮点
 
-真实使用 AI 辅助写论文时，低级拼写或表面格式很少是主要痛点，真正容易在投稿或答辩前“翻车”的风险集中在四件事：
-- **引文核验盲区与语气偏移**：把原文献的谨慎推测（L4 `may partially account for`）改写成强断言（L1/L2 `proved/showed`）；或者 `.bib` 缺 DOI / 联网失败却被静默当成“通过”。
-- **多轮 AI 改稿后的前后自相矛盾（即使手头根本没有 CSV 表）**：结果段改了 `n = 12` 或 `13.8 ms`，摘要或方法段还留着旧的 `n = 8`、`12.4 ms`，或同一指标前文写“仿真”后文写“实测”。
-- **并非人人都会为每篇论文维护 CSV 表格**：强要求写 13 列 `data_claims.csv` 门槛太高，却又不能靠手写脆弱的 Excel 解析器来赌运气。
-- **多论文/多版本目录中的过期证据**：稿件引用的图表或数据文件在 `recman` 中已被新版本取代，却忘记同步更新。
+- 窄屏体验：阅读矩阵宽表在自身区域内滚动，不再撑宽整个工作台。
+- 不准备 BibTeX 也能整理文献：同篇 PDF 与 Zotero/Obsidian 笔记可保守关联，重复摘录保留原件、页码、限制条件和跳转链接。
+- 对不确定、冲突的匹配保留独立记录，由用户选择；继续提供 20 项 MCP 工具。
+- 本次包含上一公开版 v0.8.1 之后的研究生四步工作流和 v0.9.1 修复。
 
-**PaperRigor v0.8.1** 坚持**做减法、零第三方运行时依赖、向后兼容 v0.7.1，且保持整洁的 18 个 MCP 工具不膨胀**：
+独立 Windows 11 验收：Python 3.12 下 166 项自动化测试全部通过；实际 Edge 上传虚构的两份 PDF 和两份笔记，在有无 BibTeX 时均为 2 篇文献、9 条去重主张；四步界面在 320、390、768、1366 px 均无页面横向溢出。以上是合成示例验收，不等于科学同行评审或全面安全审计。
 
-1. **诚实引文核验与覆盖度报告（`paperrigor bib --verify-online`）**：本地卫生审计（`BIB-001`–`BIB-012`）与显式可选 Crossref/OpenAlex 在线 DOI 核验（`BIB-013`–`BIB-017`）。`@article`/`@inproceedings` 缺 DOI 明确报 **`BIB-017`（P2 核验盲区，绝不当成 P0 假文献）**；`@book`/`@phdthesis`/`@techreport`/`@misc` 及 `submitted`/`in prep` 干净豁免（`SKIPPED_NON_DOI_TYPE`，0 告警）；并输出结构化 **`verification_coverage`**，绝不把未核验条目显示为笼统 `PASS`。
-2. **极简 3 列引文语气偏移核查（`CIT-005` + `paperrigor read`）**：既兼容完整 Zotero/Obsidian 精读笔记，也支持直接用极简 3 列 **`citation_strength.csv`**（`citekey,max_strength,source_quote_or_note`）自动捕获 `L3 -> L1`（P2）与无缓和 `L4/L5 -> L2`（P1）语气升级，并内置否定词、缓和词与“本文/我们”主语守卫，防止误报。
-3. **无 CSV 稿件改版前后自洽检查（`CON-001`–`CON-003`）**：无需任何 CSV 即可自动核查跨章节总样本量漂移（`CON-001`，内置亚组/脱落/前人文献/仿真豁免）、同图/同表题注与正文 `n` 或 `mean ± SD` 冲突（`CON-002`）以及重复 `pr:metric=`/`pr:claim=` 标签与核心标题指标（`accuracy`/`AUROC`/`F1`/`sensitivity`/`RMSE`/`MAE`/`R²`/`efficiency`）跨段漂移（`CON-003`，支持 SI 单位换算与粗精度双向舍入容差，如摘要 `12.4 ms` 与正文 `12.42 ms` 正常通过，但 `12.4 ms` vs `14.1 ms` 报错）；配合 `--focus ai_risks` 或 `--profile ai_draft` 将 13 条表层润色规则折叠至 `folded_surface_findings`，优先聚焦高风险项。
-4. **分层定量核对——L0 无表 / L1 极简 / L2 完整表（`paperrigor data`）**：
-   - **L0（零 CSV）**：`paperrigor data audit-sheet manuscript.md` 一键抽取正文高风险数字（样本量、均值±标准差、百分比/`pp`、`p` 值、带单位指标）生成 5 分钟人工核对清单（Markdown/CSV/JSON）。
-   - **L1（极简键值）**：可选 `metrics.json` 搭配 `% pr:metric=KEY` / `<!-- pr:metric=KEY -->` 或唯一锚点即可机器复核（`paperrigor data init --metrics` / `paperrigor check --metrics`）。
-   - **L2（完整来源表）**：完整保留 v0.7.1 `data_claims.csv`（CSV/TSV/JSON + 精确 `Decimal` 算术，`DAT-001`–`DAT-006`）；**明确不手写 `.xlsx` 解析器**。
-5. **与 `recman` 保持松耦合的轻量证据桥接（`paperrigor bridge check` / `--recman-bridge`）**：纯只读消费 `recman v0.6+` 12 列与 17 列 `evidence_bridge.csv` 快照（永不导入或执行 `recman.py`），明确定义连接键、稿件作用域（`--bridge-scope auto|manuscript|project`，防止多论文项目跨稿误报）、快照新鲜度（对比 `exported_at_utc`/文件 mtime 与稿件 mtime 及 `--bridge-max-age-hours`）、多跳 `superseded_by` 追踪、字段哈希自洽校验（`sha256` 与 `sha256_12` 矛盾即报 `BRG-003`）及可选只读 `--recman-root` SHA-256 校验（优先校验完整 64 位 `sha256`，保留 12 列 `sha256_12` 兼容，`BRG-001`–`BRG-004`）。详见 [docs/RECMAN_BRIDGE_CONTRACT.md](docs/RECMAN_BRIDGE_CONTRACT.md)。
-6. **现代 Agent 原生直调与审稿答复闭环**：保留精确 **18 个 stdio MCP 工具**（17 个严格本地 `openWorldHint: false`，仅 `verify_bibtex_online` 显式联网）、**6 个只读资源**、**5 套工作流提示词**、**72 条规则**、**8 套配置**，以及完整同行评审答复（`REB-001`–`REB-006`）与双语本地浏览器工作台（`paperrigor serve`）。
+[详细变更](CHANGELOG.md#092---2026-12-30) · [下载新版](https://github.com/Kralie/PaperRigor/releases/tag/v0.9.2)
+
+---
+
+
+## 为什么做 v0.9.2？
+
+普通研究生写论文并不会先手工建一张 13 列 CSV 台账，也不都用 LaTeX。真实日常流程围绕四个连续动作展开，且都基于手头现成文件：
+
+1. **读文献并搭综述提纲（Step 1）**：直接拖入多篇可复制文本的 `.pdf` 或 Zotero/Obsidian `.md` 笔记，按页码（`p. N`）抽取主张强弱等级（`L1`–`L5`），自动生成多篇**综合对比矩阵（Synthesis Matrix）**、**综述提纲（Review Outline）**以及可直接用于下游自查的 3 列 **`citation_strength.csv`**。
+2. **发给导师前快速自查草稿（Step 2）**：直接拖入 Word（`.docx`，含修订模式 `Track Changes` 与 Zotero/Mendeley 引文域）、Markdown 或 LaTeX 稿件，无需任何 CSV 即可检查跨章节样本量与指标漂移（`CON-001`–`CON-003`）、引文语气夸大（`CIT-005`）和引用缺失，并自动生成 **5 分钟人工数字核对清单（L0）**。
+3. **两版草稿对比并生成发导师的修改说明（Step 3）**：任意跨格式对比 `v1` 与 `v2`（`.docx` / `.md` / `.tex`），列出关键数字变动、增删引用、保留引用的语气升级（`L3→L1`），一键导出中英文**《稿件修改说明》**直接粘贴给导师。
+4. **逐条回复 Word 导师批注或期刊审稿意见（Step 4）**：直接读取带导师批注的 `.docx`（解析 `word/comments.xml` 作者、所在章节、段落与划词锚点，自动编号 `R1.1`–`R1.N`），生成逐条回复模板，并检查是否 100% 覆盖且无残留 `TODO` 或对抗语气（`REB-001`–`REB-006`）。
+
+**PaperRigor v0.9.2** 延续**纯 Python 标准库零运行时依赖（`dependencies = []`）**、**默认 100% 本地运行**与 **100% 向后兼容 v0.8.1**：
+
+- **零依赖原生 `.docx` 与 `.pdf` 解析（`docx_parser.py`、`pdf_extract.py`）**：纯标准库解析 Word 标题（`Heading 1–6` / `标题 1–6`）、表格、修订模式（保留 `w:ins`、忽略 `w:del`）、Zotero/Mendeley CSL 引文域、边栏批注（`word/comments.xml`）及可复制文本 PDF 页码锚点；遇到加密或扫描版 PDF 给出清晰提示（本地已装 `pypdf` 时自动增强，不强制安装）。
+- **克制清爽的双语 4 步本地浏览器工作台（`paperrigor serve`）**：主流程收敛为 **1. 精读与综述 → 2. 稿件自查 → 3. 两版对比（v1→v2）→ 4. 导师批注与审稿回复**，默认开启高风险聚焦（`ai_risks`）并提供一键复制/导出；把面向进阶用户或开发者的 `evidence_ledger.csv`、`metrics.json`、`data_claims.csv` 与 `recman` 桥接收进可展开的“进阶选项”抽屉。
+- **诚实引文 DOI 核验（`paperrigor bib --verify-online`）**：显式联网查询 Crossref/OpenAlex（仅发送 DOI 字符串），输出结构化 `verification_coverage`，缺 DOI 报 `BIB-017`（`P2` 盲区，绝不当成假文献），图书/学位论文/技术报告/在投稿件自动豁免。
+- **与 Zotero / `recman` 职责清晰互补**：不做完整文献库（尊重 Zotero/BibTeX），不做实验台账（通过 `evidence_bridge.csv` 只读消费 `recman v0.6+` 快照，优先校验完整 64 位 `sha256`，永不导入或执行 `recman.py`）。详见 [docs/RECMAN_BRIDGE_CONTRACT.md](docs/RECMAN_BRIDGE_CONTRACT.md)。
+- **完整 Agent 原生直调（`paperrigor mcp`）**：**20 个 stdio MCP 工具**（**19 个严格本地** `openWorldHint: false` + **1 个显式联网** `verify_bibtex_online`）、**6 个只读资源**、**5 套工作流提示词**、**72 条规则**与 **8 套配置**。
 
 ---
 
@@ -34,7 +45,7 @@
 
 ```bash
 # 方式 A（推荐，完全离线）：安装随发布提供的预构建通用 wheel
-pip install --no-index --no-deps paperrigor-0.8.1-py3-none-any.whl
+pip install --no-index --no-deps paperrigor-0.9.2-py3-none-any.whl
 paperrigor --version
 
 # 方式 B：克隆或解压源码目录后本地安装（离线源码构建需本地已有 setuptools>=77.0）
@@ -55,70 +66,66 @@ $env:PYTHONPATH="src"; python -m paperrigor --help
 
 ---
 
-## 2. 快速上手
+## 2. 快速上手——普通研究生 4 步实操（内置虚构示例 `examples/grad_workflow_demo/`）
 
-### A. AI 辅助写稿高频场景（零 CSV → L0/L1 → 引文与桥接）
-
-```bash
-# 1. 高风险聚焦审计（自动运行 CON-001..003、CIT-005、L1 metrics.json 与 recman 桥接）
-paperrigor check examples/ai_draft_revision/manuscript_ai_drift.md \
-  --profile ai_draft --focus ai_risks \
-  --bib examples/ai_draft_revision/references.bib \
-  --reading-notes examples/ai_draft_revision/citation_strength.csv \
-  --metrics examples/ai_draft_revision/metrics.json \
-  --recman-bridge examples/ai_draft_revision/evidence_bridge.csv
-
-# 2. 零 CSV：5 分钟人工核对清单（L0，支持 markdown / csv / json）
-paperrigor data audit-sheet examples/ai_draft_revision/manuscript_clean.md --format markdown
-
-# 3. 可选 L1 极简 metrics.json 或 L2 完整 data_claims.csv 核验
-paperrigor data init metrics.json --metrics
-paperrigor data check --metrics examples/ai_draft_revision/metrics.json \
-  --manuscript examples/ai_draft_revision/manuscript_clean.md
-paperrigor data check examples/classroom_data_claims/data_claims.csv \
-  --manuscript examples/classroom_data_claims/manuscript_clean.md
-
-# 4. 显式联网核验 DOI（输出 verification_coverage，缺 DOI 报 BIB-017 P2 盲区而非假文献）
-paperrigor bib examples/ai_draft_revision/references.bib --verify-online --mailto <your-email>
-
-# 5. 独立检查 recman 导出的 evidence_bridge.csv（只读，按当前稿件作用域过滤）
-paperrigor bridge check examples/ai_draft_revision/evidence_bridge.csv \
-  --manuscript examples/ai_draft_revision/manuscript_clean.md --bridge-scope manuscript
-
-# 6. 传统精读/中文学位论文/审稿答复工作流（100% 兼容 v0.7.1）
-paperrigor read decode --text "There was no statistically significant difference (p = 0.14), proving no effect."
-paperrigor check examples/zh_battery_thesis/thesis_excerpt_draft.md \
-  --bib examples/zh_battery_thesis/references.bib \
-  --ledger examples/zh_battery_thesis/evidence_ledger.csv \
-  --reading-notes examples/zh_battery_thesis/reading_notes \
-  --profile thesis
-paperrigor rebuttal check examples/zh_battery_thesis/rebuttal_clean_zh.md \
-  --comments examples/zh_battery_thesis/reviewer_comments_zh.txt \
-  --manuscript examples/zh_battery_thesis/thesis_excerpt_clean.md
-```
-
-### B. 接入现代 AI Agent（Codex CLI / Claude Code / Cursor）
-
-```bash
-paperrigor init ./my_paper --profile ai_draft --with-agent
-paperrigor agent --client codex   # 或 claude | cursor | zero-install
-paperrigor mcp                    # 启动 18 工具零依赖 stdio MCP 服务
-```
-
-### C. 启动双语本地浏览器工作台（6 大标签页）
+### A. 启动双语 4 步本地浏览器工作台（无需记命令）
 
 ```bash
 paperrigor serve --host 127.0.0.1 --port 8765
 # 无桌面/SSH 环境请加 --no-open
 ```
 
+浏览器打开 `http://127.0.0.1:8765`，直接拖入你的 `.pdf`、`.docx`、`.md`、`.tex` 或 `.bib` 即可运行。
+
+### B. 命令行端到端体验（使用内置虚构示例）
+
+```bash
+# 第 1 步（S1）：精读 2 篇 PDF（或 Zotero 笔记）-> 综合矩阵 + 综述提纲 + citation_strength.csv
+paperrigor read synthesize \
+  examples/grad_workflow_demo/papers/chen2024_hydrogel.pdf \
+  examples/grad_workflow_demo/papers/patel2025_sensor.pdf \
+  --bib examples/grad_workflow_demo/references.bib \
+  --output outline.md --matrix-csv matrix.csv --strength-csv citation_strength.csv
+
+# 第 2 步（S2）：直接自查带修订痕迹的 Word (.docx) 草稿（零 CSV）
+paperrigor check examples/grad_workflow_demo/draft_v2_revised.docx \
+  --focus ai_risks \
+  --bib examples/grad_workflow_demo/references.bib \
+  --reading-notes citation_strength.csv
+
+# 可选 L0：直接从 Word (.docx) 或 Markdown 抽取 5 分钟人工数字核对清单
+paperrigor data audit-sheet examples/grad_workflow_demo/draft_v2_revised.docx --format markdown
+
+# 第 3 步（S3）：对比 v1 与 v2 两版草稿 -> 导出发给导师的《稿件修改说明》
+paperrigor diff examples/grad_workflow_demo/draft_v1.docx \
+  examples/grad_workflow_demo/draft_v2_revised.docx \
+  --lang zh --summary-output advisor_summary_zh.md
+
+# 第 4 步（S4）：直接读取 Word 导师批注 -> 生成逐条回复模板 -> 审计覆盖率
+paperrigor rebuttal scaffold examples/grad_workflow_demo/draft_v2_revised.docx --lang zh -o advisor_reply_zh.md
+paperrigor rebuttal check advisor_reply_zh.md --comments examples/grad_workflow_demo/draft_v2_revised.docx
+
+# 显式联网核验 DOI（仅发 DOI，输出诚实 verification_coverage）
+paperrigor bib examples/grad_workflow_demo/references.bib --verify-online --mailto <your-email>
+```
+
+> 所有 v0.8.1 既有命令（`data check`、`bridge check`、`read decode`、`evidence`、`checklist`、`phrasebank`、`init`）保持 100% 向后兼容。
+
+### C. 接入现代 AI Agent（Codex CLI / Claude Code / Cursor）
+
+```bash
+paperrigor init ./my_paper --profile ai_draft --with-agent
+paperrigor agent --client codex   # 或 claude | cursor | zero-install
+paperrigor mcp                    # 启动 20 工具零依赖 stdio MCP 服务
+```
+
 ---
 
-## 3. 经验证的本地优先与联网数据流边界
+## 3. 经验证的本地优先与隐私数据流边界
 
-1. **默认 100% 本地运行**：全部默认 CLI 命令（`check`、`data`、`bridge`、`read`、`bib`、`evidence`、`rebuttal`、`checklist`、`phrasebank`、`init`、`serve`、`mcp`）与 **18 个 MCP 工具中的 17 个（`openWorldHint: false`）** 零出站网络请求；`paperrigor.registry` 严格懒加载，由 `tests/test_v030_regressions.py` AST 守卫静态验证。
-2. **显式可控在线核验（`--verify-online` / MCP `verify_bibtex_online`）**：仅向 Crossref 与 OpenAlex 发送 **纯 DOI 字符串** 并写入本地缓存；离线或不可达时显式报告 `BIB-016` 与 `network_audit`，缺 DOI 显式报告 `BIB-017` 与 `verification_coverage`，**绝不上传稿件正文、数据表、精读笔记或本地路径**。
-3. **目录限定只读 I/O 与本地回环加固**：LaTeX `\input`/`\subfile`、台账 `file:`、`data_claims.csv` `source_file` 以及可选只读 `--recman-root` SHA-256 校验均严格限制在各自根目录内（`PRV-003`、`EVD-006`、`DAT-001`、`BRG-001`）。
+1. **默认 100% 本地运行**：全部默认 CLI 命令与 **20 个 MCP 工具中的 19 个（`openWorldHint: false`）** 零出站网络请求；`paperrigor.registry` 严格懒加载，由 `tests/test_v030_regressions.py` AST 守卫静态验证。
+2. **显式可控在线核验（`--verify-online` / MCP `verify_bibtex_online`）**：仅向 Crossref 与 OpenAlex 发送 **纯 DOI 字符串** 并本地缓存；绝不上传任何论文 PDF、Word 稿件、数据表、笔记或路径。
+3. **安全解析与本地回环加固**：`.docx`/`.pdf` 解析强制 25 MiB 文件上限、200 页 PDF 上限并拒绝 XML `DOCTYPE`/`ENTITY` 注入；`paperrigor serve` 仅绑定 `127.0.0.1`、校验 `Host`/`Origin`/`Sec-Fetch-Site`、零外部 CDN/字体资源。
 
 ---
 
@@ -128,4 +135,4 @@ paperrigor serve --host 127.0.0.1 --port 8765
 - **软件代码**：[PolyForm Noncommercial License 1.0.0](LICENSE)（`https://polyformproject.org/licenses/noncommercial/1.0.0`）
 - **原创文档与教学示例**：[CC BY-NC-SA 4.0](LICENSE-DOCS)（`https://creativecommons.org/licenses/by-nc-sa/4.0/`）
 - **必备声明**：分发或非商业修改须保留 [NOTICE](NOTICE) 中的 `Required Notice: Copyright 2026 Kralie (https://github.com/Kralie/PaperRigor)` 及对应许可文本。
-- **适用范围与第三方声明**：本项目以源码公开、非商业使用（source-available / noncommercial）方式提供，并非 OSI 认证开源软件；商业用途请通过仓库 Issues 联系维护者 Kralie 获取单独授权。仓库内全部示例论文、精读笔记、数据表与例句库均为原创虚构通用数据；所有外部工具、公开接口、协议规范与引用文献均保留原许可与原署名，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [docs/LICENSING_AND_COMPLIANCE.md](docs/LICENSING_AND_COMPLIANCE.md)。
+- **适用范围与第三方声明**：本项目以源码公开、非商业使用（source-available / noncommercial）方式提供，并非 OSI 认证开源软件；商业用途请通过仓库 Issues 联系维护者 Kralie 获取单独授权。仓库内全部示例论文、PDF、Word 稿件、精读笔记、数据表与例句库均为原创虚构通用数据；所有外部工具、公开接口、协议规范与引用文献均保留原许可与原署名，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [docs/LICENSING_AND_COMPLIANCE.md](docs/LICENSING_AND_COMPLIANCE.md)。

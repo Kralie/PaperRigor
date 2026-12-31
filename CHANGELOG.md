@@ -2,6 +2,61 @@
 
 All notable changes to **PaperRigor** are documented in this file.
 
+## [0.9.2] - 2026-12-30
+
+### Fixed — Narrow-Viewport (`320px`/`390px`) Workbench Overflow & Conservative BibTeX-Free Same-Paper Binding
+- **Reading page & 4-step workbench narrow-viewport horizontal overflow (`webapp.py`)**:
+  - Switched responsive single-column grid tracks (`@media (max-width: 960px)`) from `1fr` (`minmax(auto, 1fr)`) to `minmax(0, 1fr)` with `min-width: 0; max-width: 100%` on `.grid-2 > *`, `.grid-eq > *`, `.card`, and `.panel`, preventing wide Synthesis Matrix / Number Audit Sheet tables from pushing `320px`/`390px` viewports out to `~528px` while preserving smooth internal scrolling inside `.table-wrap`.
+  - Added `html, body { max-width: 100%; overflow-x: clip; }`, `flex-wrap: wrap` on `.label-row` and inline button clusters, `overflow-wrap: anywhere` on chips/banners/cards/code/excerpts, `minmax(min(105px, 100%), 1fr)` on `.kpi-row`, and compact `@media (max-width: 600px)` padding and shelf-item stacking across all 4 steps.
+- **BibTeX-free same-paper binding with full evidence preservation & explicit uncertain-match choices (`synthesis.py`, `reading.py`, `webapp.py`, `cli.py`, `mcp_server.py`)**:
+  - Conservatively links PDF papers and matching Zotero/Obsidian notes even when no `.bib` file is imported (e.g., `chen2024_hydrogel.pdf` + `chen2024_notes.md` and `patel2025_sensor.pdf` + `patel2025_notes.md` now synthesize as **2 papers** instead of 4, matching BibTeX mode) using unambiguous 1-to-1 signals (author+year prefix, verbatim quote overlap `>= 40` chars, strong title overlap).
+  - **Zero evidence loss**: when linked PDF and note cards share an identical verbatim quote, merges all metadata (`zotero://` links, YAML `conditions:`, `- Key limit:` / `- Note:` caveats, page anchors, boundary alerts, `source_files` provenance, and conservative epistemic level) instead of silently dropping the second card; also updated `parse_zotero_or_obsidian_notes` to retain YAML `conditions:` and `- Key limit:` / `- Note:` bullets.
+  - **No blind force-merging + clear choices**: never auto-merges conflicting author+year keys, prefix collisions with contradicting titles and zero shared quotes, or competing uncorroborated files; keeps them separate and surfaces explicit `paper_linking["ambiguous_candidates"]` choices in JSON, Markdown outline reminders, CLI (`--link SRC=KEY`, `--no-auto-link`), MCP (`paper_links`, `allow_auto_link`), and one-click Web UI buttons (**Link to `@key`** / **Keep Separate** / editable per-file **Paper key**).
+
+### Independent release verification (2026-12-31)
+- Windows Python 3.12 offline installation of a locally built wheel; all 166 candidate tests passed.
+- Microsoft Edge browser: file upload, document checking, draft comparison and rebuttal operations succeeded; the two-paper/nine-claim synthesis matched with and without BibTeX, and 16 viewport/page combinations had no whole-page overflow.
+- These are synthetic functional checks, not a comprehensive security or independent scientific audit.
+
+## [0.9.1] - 2026-12-30
+
+### Fixed — Workbench Inline JS Syntax Blocker, `CON-001` Total vs. Per-Group Sample Sizes & `CLM-002` Absolute vs. Relative Disambiguation
+- **Local browser workbench inline JS `SyntaxError` (`webapp.py`)**:
+  - Converted `WORKBENCH_HTML` to a raw Python triple-quoted string (`r"""..."""`) so JavaScript escape sequences (`\n\n` in `loadDemoDraft` and `\n` in template literals) are preserved verbatim in the served HTML rather than expanding into bare newlines inside double-quoted JS strings (which caused a `SyntaxError` on script line 434 in Edge/Chromium and left `runSynthesize` and all 4 workbench steps undefined).
+  - Added a direct generated-HTML JavaScript syntax and inline-handler regression test (`tests/test_v091_bugfixes.py`) that validates the served `WORKBENCH_HTML` `<script>` block (strict ES2020 lexer/delimiter/newline check + automatic `node --check` subprocess check when `node` is on PATH + inline `onclick`/`onchange` handler binding + live local HTTP 4-step API roundtrip).
+- **`CON-001` total vs. per-group/subgroup sample-size separation (`consistency.py`, `data_claims.py`)**:
+  - Distinguished overall/total cohort sample sizes from per-group allocations across bilingual phrasings (`总n=30、两组各15`, `总n=30，分为两组（各n=15）`, `two groups (n = 15 each)`, `coated (n = 15) and bare (n = 15)`, APA `N = 30 (n = 15 per group)`, `30 patients were divided into two groups of 15 each`, `n1 = 15 and n2 = 15`), splitting local clauses across punctuation (including `、`/`:`/`：`) and partition verbs (`divided/split/... into`, `分为/分成`) and recording per-group-only sections transparently in `consistency_meta["abstained"]`.
+  - Preserved full `CON-001 [P0]` recall on genuine or ambiguous conflicts (e.g., Abstract `n = 30` vs. unqualified Methods `n = 15`, Abstract `n = 30` vs. Methods `A total of 28 participants were divided into two groups of 14 each`, Abstract `n = 15` vs. Methods `n = 18`, and Chinese `30` vs. `24` or `总n=28，分为两组，每组各14例`).
+- **`CLM-002` absolute vs. relative percentage-change disambiguation (`rules.py`)**:
+  - Recognized compact `10pp` (no space, with strict letter boundaries so words like `app` never match), explicit baseline-to-endpoint transitions (`50% → 60%`, `50% -> 60%`, `from 50% to 60%`, `从/由50%提升至60%`), target-endpoint exclusion (`increased to 60%`), and mathematically verified cross-section relative-`%` clarification (`abs(b - a) / a * 100` or explicit `relative 20%` / `相对20%` on the same metric family), while explicitly excluding `"relative to <baseline>"` / `"相对于<基线>"` comparison phrasing.
+  - Preserved honest `CLM-002 [P1]` alerts on genuinely ambiguous delta claims (e.g., bare `"improved by 15%"`, `"Relative to baseline, accuracy improved by 15%"`, `"相对于基线提升了15%"`, mismatched cross-section numbers, or conflating `10pp` as bare `"10%"` when `50% → 60%` is `20%` relative).
+
+## [0.9.0] - 2026-12-29
+
+### Added — Graduate-Student Natural Continuous Workflow (`.docx` & `.pdf` Intake, Multi-Paper Synthesis, `v1→v2` Diff, Word Advisor Comments & 4-Step Workbench)
+- **Pure-Stdlib Native Word `.docx` Intake (`docx_parser.py`, `parsers.py`, `rebuttal.py`)**:
+  - Parses OOXML `.docx` manuscripts directly with zero third-party dependencies (`zipfile` + `xml.etree.ElementTree`, enforcing `25 MiB` archive cap, `20 MiB` XML member cap, and rejecting `DOCTYPE`/`ENTITY` payloads).
+  - Extracts headings (`Heading 1–6`, `标题 1–6`, `w:outlineLvl`), structured tables (`w:tbl`), Track Changes (`w:ins` kept, `w:del` excluded), Zotero/Mendeley CSL citation fields, Pandoc/LaTeX inline citations, and margin comments (`word/comments.xml`) mapped to `R1.1`–`R1.N` (grouped by author with section, paragraph index, and quoted anchor text).
+  - Works seamlessly across `paperrigor check`, `paperrigor data audit-sheet`, `paperrigor diff`, `paperrigor rebuttal scaffold/check`, MCP tools, and the local browser workbench.
+- **Pure-Stdlib Page-Aware PDF Reader & Card Extractor (`pdf_extract.py`, `reading.py`)**:
+  - Extracts page-anchored text (`p. N`) from text-selectable PDFs using pure stdlib stream/zlib/ToUnicode decoding (with optional `pypdf` enhancement when already installed), enforcing `25 MiB` and `200`-page caps and returning explicit `encrypted` or `scanned_or_unsupported` diagnostics instead of silent garbage.
+  - Classifies key claims (`L1`–`L5`) and reading traps (`RDG-001`–`RDG-006`) directly into page-anchored `ReadingCard` records.
+- **Multi-Paper Synthesis Matrix, Review Outline & Auto `citation_strength.csv` (`synthesis.py`, `paperrigor read synthesize`, MCP `synthesize_literature`)**:
+  - Aggregates mixed `.pdf`, Zotero/Obsidian `.md`, and `.csv` reading sources into a structured multi-paper **Synthesis Matrix** (Markdown & CSV), a **Literature Review Outline** grouped by theme/evidence strength with highlighted gaps, and a ready-to-use 3-column **`citation_strength.csv`** that feeds straight into `CIT-005` draft checks.
+- **Cross-Format Draft Revision Comparison & Advisor Revision Summary (`diff_engine.py`, `paperrigor diff`, MCP `compare_drafts`)**:
+  - Compares any `v1` and `v2` manuscripts across `.docx`, `.md`, and `.tex`, tracking word/section deltas, quantitative metric/sample-size shifts, added/removed citations, and epistemic tone upgrades on retained citations (`L3 → L1`, `L4/L5 → L2`), and generates a copy-ready bilingual **Advisor Revision Summary** (`Summary of Manuscript Revisions` / `稿件修改说明`).
+- **Word Advisor Margin Comments Rebuttal Flow (`rebuttal.py`, `cli.py`, `mcp_server.py`, `webapp.py`)**:
+  - `paperrigor rebuttal scaffold <commented.docx>` and `paperrigor rebuttal check <reply.md> --comments <commented.docx>` read margin comments directly from Word `.docx` files and audit 100% coverage (`REB-001`–`REB-006`) alongside existing plain-text journal reviewer reports.
+- **Calm Bilingual 4-Step Local Browser Workbench (`webapp.py`)**:
+  - Redesigned around the natural graduate-student journey (**1. Read & Synthesize → 2. Check My Draft → 3. Compare Drafts (v1→v2) → 4. Advisor Comments & Rebuttal**), defaulting Draft Check to `focus="ai_risks"` with automatic L0 5-Minute Number Audit Sheet, one-click copy/download exports, zero external URLs/CDNs, and a collapsible Advanced drawer for `evidence_ledger.csv`, `metrics.json`, `data_claims.csv`, and `recman` bridge inputs. Preserves all v0.8.1 `/api/*` endpoints and adds `/api/read/pdf`, `/api/read/synthesize`, and `/api/diff`.
+- **20-Tool MCP Surface (`mcp_server.py`, `skills/paperrigor/SKILL.md`, `.agents/skills/paperrigor/SKILL.md`)**:
+  - Added two local-only (`openWorldHint: false`) tools: `synthesize_literature` and `compare_drafts` (**19 local** + **1 opt-in online** `verify_bibtex_online`), and extended `audit_manuscript` and `rebuttal_studio` for `.docx` paths and base64 inputs.
+- **Synthetic End-to-End Graduate Demo & Regression Suite (`examples/grad_workflow_demo/`, `tests/test_v090_grad_workflow.py`)**:
+  - Added 100% synthetic graduate workflow demo (2 synthetic PDFs, Zotero notes, `references.bib`, `draft_v1.docx`, `draft_v2_revised.docx` with Track Changes & 3 Prof. Wang margin comments, and `draft_v2_clean.docx`) plus comprehensive v0.9.0 unit, CLI, MCP, and Webapp API tests.
+
+### Fixed
+- **Cross-section `CON-001` false-negative on decimal `"of <num>"` phrases (`consistency.py`)**: Tightened `_ATTRITION_RE` from overly broad `of\s+(?:the\s+)?\d+` (which matched `"sensitivity of 44.1"` inside an Abstract and falsely suppressed `CON-001`) to explicit ratio/cohort-anchored patterns (`\d+\s+of\s+(?:the\s+)?\d+` and `of\s+the\s+\d+\s+<cohort_noun>`).
+
 ## [0.8.1] - 2026-12-27
 
 ### Fixed — `recman` Full SHA-256 Priority Verification, Digest Contradiction Detection & `.gitattributes` LF Pinning

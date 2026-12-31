@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "0.8.1"
+__version__ = "0.9.2"
 
 from .bibtex import audit_bibtex, format_and_fix_bibtex, parse_bibtex_file, parse_bibtex_text
 from .bridge import (
@@ -44,6 +44,14 @@ from .data_claims import (
     write_starter_data_claims,
     write_starter_metrics_json,
 )
+from .diff_engine import compare_manuscripts, render_diff_text
+from .docx_parser import (
+    DocxComment,
+    extract_docx_comments,
+    parse_docx_bytes,
+    parse_docx_file,
+    render_docx_as_plain_text,
+)
 from .evidence import (
     audit_evidence_ledger,
     load_evidence_ledger,
@@ -63,6 +71,13 @@ from .models import (
     SourceLine,
 )
 from .parsers import parse_latex_file, parse_latex_text, parse_manuscript, parse_markdown_text
+from .pdf_extract import (
+    PdfDocument,
+    PdfPage,
+    extract_pdf_bytes,
+    extract_pdf_file,
+    extract_pdf_reading_cards,
+)
 from .phrasebank import PHRASEBANK
 from .profiles import PROFILES, JournalProfile, get_profile
 from .reading import (
@@ -84,7 +99,13 @@ from .reading import (
     render_reading_note_template,
 )
 from .reading_bank import EPISTEMIC_SCALE, READING_EXAMPLES_BANK
-from .rebuttal import audit_rebuttal, parse_reviewer_comments, scaffold_response_letter
+from .rebuttal import (
+    audit_rebuttal,
+    docx_comments_to_reviewer_comments,
+    parse_docx_advisor_comments,
+    parse_reviewer_comments,
+    scaffold_response_letter,
+)
 from .reporters import (
     render_html,
     render_json,
@@ -103,6 +124,7 @@ from .rules import (
     run_terminology_audit_text,
 )
 from .scaffold import init_workspace
+from .synthesis import synthesize_reading_cards
 from .mcp_server import handle_mcp_request, render_agent_config, run_stdio_server
 
 # Note: paperrigor.registry (opt-in Crossref/OpenAlex DOI verification) is intentionally
@@ -119,6 +141,7 @@ __all__ = [
     "CustomRuleConfig",
     "DATA_CLAIMS_HEADERS",
     "DataClaimRow",
+    "DocxComment",
     "EPISTEMIC_LABELS",
     "EPISTEMIC_RANK",
     "EPISTEMIC_SCALE",
@@ -130,6 +153,8 @@ __all__ = [
     "PROFILES",
     "PaperRigorConfig",
     "ParsedManuscript",
+    "PdfDocument",
+    "PdfPage",
     "READING_EXAMPLES_BANK",
     "RECMAN_BRIDGE_HEADERS",
     "REGISTRY",
@@ -158,10 +183,16 @@ __all__ = [
     "build_data_audit_sheet",
     "check_rounding_match",
     "classify_epistemic_level",
+    "compare_manuscripts",
     "compute_from_source",
     "convert_unit",
     "decode_academic_text",
+    "docx_comments_to_reviewer_comments",
     "export_cards_to_ledger_csv",
+    "extract_docx_comments",
+    "extract_pdf_bytes",
+    "extract_pdf_file",
+    "extract_pdf_reading_cards",
     "format_and_fix_bibtex",
     "get_profile",
     "handle_mcp_request",
@@ -178,6 +209,9 @@ __all__ = [
     "parse_bibtex_text",
     "parse_citation_strength_csv",
     "parse_data_claims_text",
+    "parse_docx_bytes",
+    "parse_docx_file",
+    "parse_docx_advisor_comments",
     "parse_evidence_ledger_text",
     "parse_latex_file",
     "parse_latex_text",
@@ -192,6 +226,8 @@ __all__ = [
     "render_checklist_csv",
     "render_checklist_markdown",
     "render_data_audit_sheet",
+    "render_diff_text",
+    "render_docx_as_plain_text",
     "render_html",
     "render_json",
     "render_markdown",
@@ -205,6 +241,7 @@ __all__ = [
     "run_terminology_audit_text",
     "scaffold_data_claims_from_source",
     "scaffold_response_letter",
+    "synthesize_reading_cards",
     "write_starter_data_claims",
     "write_starter_ledger",
     "write_starter_metrics_json",

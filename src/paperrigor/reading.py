@@ -531,7 +531,7 @@ _CLAIM_BULLET_RE = re.compile(
     re.IGNORECASE,
 )
 _LIMITATION_BULLET_RE = re.compile(
-    r"^(?:\*\*)?(?:Limitations?|Caveats?|Scope(?:\s+Caveats?)?|Boundaries?|Conditions?|局限性?|限制|适用边界|条件)(?:\*\*)?\s*[:：]\s*(.+)$",
+    r"^(?:\*\*)?(?:(?:Key\s+)?Limits?|Limitations?|Caveats?|Scope(?:\s+Caveats?)?|Boundaries?|Conditions?|Notes?|局限性?|限制|适用边界|条件|备注)(?:\*\*)?\s*[:：]\s*(.+)$",
     re.IGNORECASE,
 )
 
@@ -572,6 +572,12 @@ def parse_zotero_or_obsidian_notes(
     except ValueError:
         layer = 2
     default_zotero = meta.get("zotero", "")
+    default_condition = (
+        meta.get("conditions")
+        or meta.get("condition_scope")
+        or meta.get("scope")
+        or ""
+    ).strip()
 
     cards: list[ReadingCard] = []
     section_cards: list[ReadingCard] = []
@@ -592,6 +598,8 @@ def parse_zotero_or_obsidian_notes(
                 pending_caveats.append(cav)
 
     def _register_card(card: ReadingCard) -> None:
+        if default_condition and default_condition not in card.scope_conditions:
+            card.scope_conditions.insert(0, default_condition)
         if pending_caveats:
             for cav in pending_caveats:
                 if cav not in card.caveats:
@@ -840,22 +848,36 @@ def load_reading_cards_from_text(text: str, source_file: str = "<reading_notes>"
 
 
 def load_reading_cards(path: str | Path) -> list[ReadingCard]:
-    """Load ReadingCards from Markdown notes, a 3-column citation strength CSV, or a directory."""
+    """Load ReadingCards from Markdown notes, PDFs, a 3-column citation strength CSV, or a directory."""
     p = Path(path)
     if not p.exists():
         raise FileNotFoundError(f"Reading notes path not found: {path}")
     cards: list[ReadingCard] = []
     if p.is_file():
-        raw = p.read_text(encoding="utf-8-sig")
-        if p.suffix.lower() == ".csv":
+        ext = p.suffix.lower()
+        if ext == ".pdf":
+            from .pdf_extract import extract_pdf_file, extract_pdf_reading_cards
+
+            pdf_doc = extract_pdf_file(p)
+            cards.extend(extract_pdf_reading_cards(pdf_doc))
+        elif ext == ".csv":
+            raw = p.read_text(encoding="utf-8-sig")
             cards.extend(parse_citation_strength_csv(raw, source_file=str(p)))
         else:
+            raw = p.read_text(encoding="utf-8-sig")
             cards.extend(load_reading_cards_from_text(raw, source_file=str(p)))
     elif p.is_dir():
         for md in sorted(p.rglob("*.md")):
             if any(part.startswith(".") for part in md.relative_to(p).parts):
                 continue
             cards.extend(parse_zotero_or_obsidian_notes(md.read_text(encoding="utf-8-sig"), source_file=str(md)))
+        for pdf_file in sorted(p.rglob("*.pdf")):
+            if any(part.startswith(".") for part in pdf_file.relative_to(p).parts):
+                continue
+            from .pdf_extract import extract_pdf_file, extract_pdf_reading_cards
+
+            pdf_doc = extract_pdf_file(pdf_file)
+            cards.extend(extract_pdf_reading_cards(pdf_doc))
         for csv_file in sorted(p.rglob("*.csv")):
             if any(part.startswith(".") for part in csv_file.relative_to(p).parts):
                 continue

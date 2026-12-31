@@ -956,7 +956,7 @@ _SAMPLE_SIZE_PATTERNS = [
     re.compile(r"(?:共|总计|合计|纳入|包含|采集)\s*([+-]?\d+)(?!\.\d)\s*(?:例|名)"),
     re.compile(
         r"(?<![A-Za-z0-9_.+\-])([+-]?\d+)(?!\.\d)\s+(?:synthetic\s+|independent\s+|valid\s+|total\s+)?"
-        r"(?:samples?|trials?|subjects?|participants?|specimens?|replicates?|devices?|measurements?|runs?|observations?)\b",
+        r"(?:samples?|patients?|trials?|subjects?|participants?|specimens?|replicates?|devices?|measurements?|runs?|observations?)\b",
         re.IGNORECASE,
     ),
 ]

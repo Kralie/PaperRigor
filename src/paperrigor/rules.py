@@ -677,6 +677,35 @@ def rule_hyperbolic_language(
     return findings
 
 
+def _canonical_pct_metric(term: str) -> str:
+    low = term.lower().strip()
+    if low.startswith("efficienc") or low == "效率":
+        return "efficiency"
+    if low.startswith("accurac") or low == "准确率":
+        return "accuracy"
+    if low.startswith("yield") or low == "良率":
+        return "yield"
+    if low.startswith("transmitt") or low == "透射率":
+        return "transmittance"
+    if low.startswith("reflectance") or low == "反射率":
+        return "reflectance"
+    if low.startswith("uniformit") or low in ("均匀度", "均匀性"):
+        return "uniformity"
+    if low.startswith("fidelit") or low == "保真度":
+        return "fidelity"
+    if low == "sensitivity" or low == "灵敏度":
+        return "sensitivity"
+    if low == "specificity" or low in ("特异度", "特异性"):
+        return "specificity"
+    if low == "recall" or low == "召回率":
+        return "recall"
+    if low == "precision" or low == "精确率":
+        return "precision"
+    if low == "retention" or low == "保留率":
+        return "retention"
+    return "rate"
+
+
 @REGISTRY.register(
     "CLM-002",
     "Claim-Evidence Rigor",
@@ -688,36 +717,182 @@ def rule_relative_vs_pp_ambiguity(
 ) -> list[Finding]:
     metric_ctx = re.compile(
         r"\b(efficienc\w*|accurac\w*|yield|rate|transmitt?ance|reflectance|uniformit\w*|fidelit\w*|sensitivity|specificity|recall|precision|retention)\b|"
-        r"(?:效率|透射率|准确率|良率|均匀度|均匀性|保真度|灵敏度|保留率)",
+        r"(?:效率|透射率|反射率|准确率|良率|均匀度|均匀性|保真度|灵敏度|特异度|特异性|召回率|精确率|保留率)",
         re.IGNORECASE,
     )
+    # Match genuine delta claims (exclude target-endpoint "increased to 60%" / "increased from 50%")
     delta_pct = re.compile(
-        r"(?:\b(?:increas\w*|improv\w*|boost\w*|reduc\w*|decreas\w*|drop\w*|gain\w*|enhanc\w*)\s+(?:[A-Za-z0-9\-]+\s+){0,4}(?:by\s+)?\d+(?:\.\d+)?\s*\\?%)|"
-        r"(?:(?:提升|提高|增加|降低|下降|改善)了?\s*(?:约\s*)?\d+(?:\.\d+)?\s*\\?%)",
+        r"(?:\b(?:increas\w*|improv\w*|boost\w*|reduc\w*|decreas\w*|drop\w*|gain\w*|enhanc\w*)\s+"
+        r"(?:(?:(?!(?:to|from|at)\b)[A-Za-z0-9\-]+\s+){0,4})(?:by\s+)?(?<!to\s)(?<!from\s)(?<!at\s)"
+        r"(\d+(?:\.\d+)?)\s*\\?%)|"
+        r"(?:(?:提升|提高|增加|降低|下降|改善)了?\s*(?:约\s*)?(\d+(?:\.\d+)?)\s*\\?%)",
         re.IGNORECASE,
     )
-    disambiguator = re.compile(
-        r"\b(percentage\s+points?|pp|rel\.?|relative|absolute|from\s+\d+(?:\.\d+)?\s*\\?%\s+to\s+\d+(?:\.\d+)?\s*\\?%)\b|"
-        r"(?:百分点|相对|绝对|由\s*\d+(?:\.\d+)?\s*\\?%\s*(?:升至|降至|提高到|提升至|下降到)\s*\d+(?:\.\d+)?\s*\\?%)",
+    # Explicit baseline-to-endpoint transitions: "from 50% to 60%", "50% -> 60%", "50% → 60%", "从50%提升至60%"
+    transition_pats = [
+        re.compile(
+            r"\bfrom\s+(\d+(?:\.\d+)?)\s*\\?%(?:[^.;!\n]{0,40}?)\bto\s+(\d+(?:\.\d+)?)\s*\\?%",
+            re.IGNORECASE,
+        ),
+        re.compile(
+            r"\bto\s+(\d+(?:\.\d+)?)\s*\\?%\s+from\s+(\d+(?:\.\d+)?)\s*\\?%",
+            re.IGNORECASE,
+        ),
+        re.compile(
+            r"(\d+(?:\.\d+)?)\s*\\?%\s*(?:→|->|=>|\bto\b|至|到)\s*(\d+(?:\.\d+)?)\s*\\?%",
+            re.IGNORECASE,
+        ),
+        re.compile(
+            r"(?:从|由)\s*(\d+(?:\.\d+)?)\s*\\?%(?:[^。；！\n]{0,20}?)"
+            r"(?:升至|降至|提高到|提升到|提升至|增加到|增至|下降到|降低到|上升到|上升至|变为|变至|→|->|到|至)\s*"
+            r"(\d+(?:\.\d+)?)\s*\\?%",
+            re.IGNORECASE,
+        ),
+    ]
+    # Explicit absolute (pp / percentage points / 百分点) or relative (relative / 相对) qualifiers
+    # Deliberately excludes "relative to <baseline>" / "相对于<基线>" (comparison, not scale disambiguation).
+    abs_rel_disambig = re.compile(
+        r"(?<![A-Za-z])(?:\d+(?:\.\d+)?\s*)?(?:percentage\s+points?|p\.?\s*p\.?)(?![A-Za-z])|"
+        r"\b(?:rel\.?|relative(?!\s+to\b)|relatively|abs(?:olute)?(?:ly)?)\b|"
+        r"(?:个)?百分点|相对(?!于)(?:提升|提高|增加|降低|下降|变化|增幅|降幅|改善|增长|减少|\s*[+\-]?\s*\d)|"
+        r"绝对(?:提升|提高|增加|降低|下降|变化|差值|增幅|降幅|改善|增长|减少|\s*[+\-]?\s*\d)",
         re.IGNORECASE,
     )
+    rel_num_re = re.compile(
+        r"(?:\b(?:rel\.?|relative(?!\s+to\b)|relatively)\s*(?:increase|improvement|gain|reduction|decrease|drop|change|of|by)?\s*[+\-]?\s*(\d+(?:\.\d+)?)\s*\\?%)|"
+        r"(?:[+\-]?\s*(\d+(?:\.\d+)?)\s*\\?%\s*(?:rel\.?|relative(?!\s+to\b)|relatively)\b)|"
+        r"(?:相对(?!于)(?:提升|提高|增加|降低|下降|增幅|降幅|变化|改善|增长|减少)?(?:了|约)?\s*[+\-]?\s*(\d+(?:\.\d+)?)\s*\\?%)",
+        re.IGNORECASE,
+    )
+    pp_num_re = re.compile(
+        r"(?:[+\-]?\s*(\d+(?:\.\d+)?)\s*(?:percentage\s+points?|p\.?\s*p\.?)(?![A-Za-z]))|"
+        r"(?:[+\-]?\s*(\d+(?:\.\d+)?)\s*(?:个)?百分点)|"
+        r"(?:绝对(?:提升|提高|增加|降低|下降|差值|增幅|降幅)?(?:了|约)?\s*[+\-]?\s*(\d+(?:\.\d+)?)\s*(?:\\?%|p\.?\s*p\.?(?![A-Za-z])|(?:个)?百分点))",
+        re.IGNORECASE,
+    )
+    phys_sensor_ctx = re.compile(
+        r"(?:\b(?:mV|uV|µV|V|nA|uA|µA|pA|mA|nm|pm|Hz|kHz)\s*/\s*(?:\(?\s*[A-Za-z]+(?:/[A-Za-z]+)?\s*\)?|kPa|Pa|RIU|ppm|ppb|K|°C)\b|"
+        r"\b(?:sensor|transducer|hydrogel|piezoresistive|capacitive|optical\s+fiber)\b|"
+        r"传感器|传感元件|探头|器件|水凝胶)",
+        re.IGNORECASE,
+    )
+    diag_ctx = re.compile(
+        r"\b(specificity|ROC|AUROC|AUC|F1|recall|precision|confusion\s+matrix|classifier|diagnostic)\b|"
+        r"(?:特异度|特异性|分类器|混淆矩阵|诊断)",
+        re.IGNORECASE,
+    )
+
+    def _extract_transitions(text: str) -> list[tuple[float, float]]:
+        pairs: list[tuple[float, float]] = []
+        for idx, pat in enumerate(transition_pats):
+            for m in pat.finditer(text):
+                a_s, b_s = m.group(1), m.group(2)
+                try:
+                    a_v, b_v = float(a_s), float(b_s)
+                except ValueError:
+                    continue
+                if idx == 1:  # "to B% from A%"
+                    a_v, b_v = b_v, a_v
+                pairs.append((a_v, b_v))
+        return pairs
+
+    def _line_has_disambiguator(text: str) -> bool:
+        return bool(abs_rel_disambig.search(text)) or bool(_extract_transitions(text))
+
+    # Map each line to section index and collect explicitly disambiguated (metric -> verified delta values)
+    line_sec: dict[tuple[str, int], int] = {}
+    for s_idx, sec in enumerate(ms.sections):
+        for sl in sec.lines:
+            line_sec[(sl.file, sl.line_no)] = s_idx
+
+    # metric_family -> list of (verified_relative_pct_value, line_no, sec_idx)
+    clarified_rel_by_metric: dict[str, list[tuple[float, int, int]]] = {}
+    last_metrics_in_sec: dict[int, set[str]] = {}
+
+    for sl in ms.lines:
+        if sl.in_code or sl.in_math:
+            continue
+        sec_idx = line_sec.get((sl.file, sl.line_no), -1)
+        m_terms = {_canonical_pct_metric(m.group(0)) for m in metric_ctx.finditer(sl.text)}
+        if m_terms:
+            last_metrics_in_sec[sec_idx] = m_terms
+
+        transitions = _extract_transitions(sl.text)
+        has_abs_rel = bool(abs_rel_disambig.search(sl.text))
+        if not transitions and not has_abs_rel:
+            continue
+
+        # Target metrics: metrics named on this line, else same section, else single unambiguous metric from previous section
+        target_metrics = m_terms if m_terms else last_metrics_in_sec.get(sec_idx, set())
+        if not target_metrics and sec_idx > 0:
+            prev_m = last_metrics_in_sec.get(sec_idx - 1, set())
+            if len(prev_m) == 1:
+                target_metrics = prev_m
+        if not target_metrics:
+            continue
+
+        verified_rel_vals: list[float] = []
+        for a_v, b_v in transitions:
+            if a_v > 0:
+                verified_rel_vals.append(abs(b_v - a_v) / a_v * 100.0)
+        for m in rel_num_re.finditer(sl.text):
+            raw = next((g for g in m.groups() if g is not None), None)
+            if raw is not None:
+                verified_rel_vals.append(float(raw))
+
+        for mf in target_metrics:
+            for vv in verified_rel_vals:
+                clarified_rel_by_metric.setdefault(mf, []).append((vv, sl.line_no, sec_idx))
+
     findings: list[Finding] = []
     for sl in ms.lines:
         if sl.in_code or sl.in_math:
             continue
-        if metric_ctx.search(sl.text) and delta_pct.search(sl.text) and not disambiguator.search(sl.text):
-            findings.append(
-                Finding(
-                    rule_id="CLM-002",
-                    severity=Severity.P1,
-                    category="Claim-Evidence Rigor",
-                    message="Ambiguous percentage change on a percentage-valued metric (relative % vs. absolute percentage points).",
-                    file=sl.file,
-                    line=sl.line_no,
-                    excerpt=_line_excerpt(sl.text),
-                    suggestion="Specify 'percentage points (pp)' or 'relative (%)' and quote the baseline denominator (e.g., 'from 30.0% to 34.5%, +4.5 pp / +15% relative').",
-                )
+        m_met = metric_ctx.search(sl.text)
+        if not m_met:
+            continue
+        m_delta = delta_pct.search(sl.text)
+        if not m_delta:
+            continue
+        if _line_has_disambiguator(sl.text):
+            continue
+
+        matched_terms = {m.group(0).lower() for m in metric_ctx.finditer(sl.text)}
+        if matched_terms <= {"sensitivity", "灵敏度"} and phys_sensor_ctx.search(sl.text) and not diag_ctx.search(sl.text):
+            continue
+
+        # Extract numeric delta value claimed on this line
+        raw_d = next((g for g in m_delta.groups() if g is not None), None)
+        d_val = float(raw_d) if raw_d is not None else None
+        canon_metrics = {_canonical_pct_metric(t) for t in matched_terms}
+
+        # Suppress only when another line/section explicitly verifies the SAME metric's matching relative % change
+        # (conflating 10 pp as bare "10%" still triggers an honest P1 alert!)
+        disambiguated_elsewhere = False
+        if d_val is not None:
+            tol = max(0.5, 0.02 * abs(d_val))
+            for mf in canon_metrics:
+                for vv, _lno, _sidx in clarified_rel_by_metric.get(mf, []):
+                    if abs(vv - d_val) <= tol:
+                        disambiguated_elsewhere = True
+                        break
+                if disambiguated_elsewhere:
+                    break
+        if disambiguated_elsewhere:
+            continue
+
+        findings.append(
+            Finding(
+                rule_id="CLM-002",
+                severity=Severity.P1,
+                category="Claim-Evidence Rigor",
+                message="Ambiguous percentage change on a percentage-valued metric (relative % vs. absolute percentage points).",
+                file=sl.file,
+                line=sl.line_no,
+                excerpt=_line_excerpt(sl.text),
+                suggestion="Specify 'percentage points (pp)' or 'relative (%)' and quote the baseline denominator (e.g., 'from 50% to 60%, +10 pp / +20% relative').",
             )
+        )
     return findings
 
 
