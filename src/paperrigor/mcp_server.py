@@ -41,6 +41,7 @@ from .data_claims import (
     write_starter_data_claims,
     write_starter_metrics_json,
 )
+from .diff_engine import compare_manuscripts, render_diff_text
 from .evidence import (
     LEDGER_HEADERS,
     VALID_READING_DEPTHS,
@@ -53,6 +54,7 @@ from .evidence import (
 )
 from .models import AuditReport
 from .parsers import parse_latex_text, parse_manuscript, parse_markdown_text
+from .pdf_extract import extract_pdf_file, extract_pdf_reading_cards
 from .phrasebank import PHRASEBANK
 from .profiles import PROFILES
 from .reading import (
@@ -65,7 +67,12 @@ from .reading import (
     render_reading_note_template,
 )
 from .reading_bank import EPISTEMIC_SCALE, READING_EXAMPLES_BANK
-from .rebuttal import audit_rebuttal, parse_reviewer_comments, scaffold_response_letter
+from .rebuttal import (
+    audit_rebuttal,
+    parse_docx_advisor_comments,
+    parse_reviewer_comments,
+    scaffold_response_letter,
+)
 from .reporters import render_report
 from .rules import (
     audit_manuscript,
@@ -74,6 +81,7 @@ from .rules import (
     run_terminology_audit_text,
 )
 from .scaffold import init_workspace
+from .synthesis import synthesize_reading_cards
 
 SUPPORTED_PROTOCOL_VERSIONS = ("2026-07-28", "2025-11-25", "2025-03-26", "2024-11-05")
 DEFAULT_PROTOCOL_VERSION = "2025-11-25"
@@ -158,9 +166,9 @@ def _annotations(
 MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "audit_manuscript",
-        "title": "Audit LaTeX or Markdown Manuscript",
+        "title": "Audit Word (.docx), LaTeX, or Markdown Manuscript",
         "description": (
-            "Audit a LaTeX (.tex) or Markdown (.md) academic manuscript (by file path or inline text) "
+            "Audit a Word (.docx), LaTeX (.tex), or Markdown (.md) academic manuscript (by file path or inline text) "
             "against journal/thesis/ai_draft profiles, zero-CSV revision consistency (CON-001..003), "
             "BibTeX keys, Claim-Evidence Provenance Ledger, optional L1 metrics.json or L2 data_claims.csv "
             "(DAT-001..006), optional decoupled recman evidence_bridge.csv (BRG-001..004), terminology CSV, "
@@ -172,7 +180,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "manuscript_path": {"type": "string", "description": "Path to .tex or .md manuscript file."},
+                "manuscript_path": {"type": "string", "description": "Path to .docx, .tex, or .md manuscript file."},
                 "manuscript_text": {"type": "string", "description": "Inline manuscript content (used if manuscript_path is omitted)."},
                 "format": {"type": "string", "enum": ["latex", "markdown"], "description": "Format hint when passing inline manuscript_text."},
                 "profile": {"type": "string", "enum": sorted(PROFILES.keys()), "description": "Journal/thesis/ai_draft profile override (defaults to config profile or 'general')."},
@@ -477,20 +485,20 @@ MCP_TOOLS: list[dict[str, Any]] = [
         "name": "rebuttal_studio",
         "title": "Peer-Review Rebuttal Scaffolder & Auditor",
         "description": (
-            "Scaffold a bilingual point-by-point rebuttal template ('scaffold') from reviewer comments "
-            "or audit an existing rebuttal letter ('check') for 100% comment coverage, placeholders, "
-            "defensive/dismissive tone, tracked-changes declaration, and line bounds (REB-001..006). Runs 100% locally."
+            "Scaffold a bilingual point-by-point rebuttal template ('scaffold') from reviewer comments (.txt/.md) "
+            "or Word advisor margin comments (.docx) or audit an existing rebuttal letter ('check') for 100% comment coverage, "
+            "placeholders, defensive/dismissive tone, tracked-changes declaration, and line bounds (REB-001..006). Runs 100% locally."
         ),
         "annotations": _annotations(read_only=True, open_world=False),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action": {"type": "string", "enum": ["scaffold", "check"], "default": "check"},
-                "comments_path": {"type": "string", "description": "Path to reviewer comments text/Markdown."},
+                "comments_path": {"type": "string", "description": "Path to reviewer comments (.txt/.md) or commented Word draft (.docx)."},
                 "comments_text": {"type": "string", "description": "Inline reviewer comments."},
                 "response_path": {"type": "string", "description": "Path to rebuttal response file (for action='check')."},
                 "response_text": {"type": "string", "description": "Inline rebuttal text (for action='check')."},
-                "manuscript_path": {"type": "string", "description": "Optional revised manuscript for line-bound checking."},
+                "manuscript_path": {"type": "string", "description": "Optional revised manuscript (.docx/.tex/.md) for line-bound checking."},
                 "max_line": {"type": "integer", "description": "Optional explicit maximum line number (>= 1)."},
                 "lang": {"type": "string", "enum": ["en", "zh"], "default": "en"},
                 "config_path": {"type": "string", "description": "Optional paperrigor.toml path."},
@@ -581,6 +589,79 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "client": {"type": "string", "enum": ["all", "codex", "claude", "cursor", "agents-md", "zero-install"], "default": "all"},
                 "command": {"type": "string", "default": "paperrigor", "description": "Executable name or absolute venv path to paperrigor."},
+            },
+        },
+    },
+    {
+        "name": "synthesize_reading_notes",
+        "title": "Synthesize Multi-Paper Reading Notes & PDFs into Review Matrix & Outline",
+        "description": (
+            "Organize one or more local PDF papers, Zotero 7 Markdown exports, Obsidian literature notes, "
+            "or folders into a verbatim Literature Synthesis Matrix (Markdown + CSV), an evidence-anchored "
+            "Literature Review Outline preserving exact page numbers and L1-L5 epistemic framing, and a "
+            "ready-to-use 3-column citation_strength.csv for downstream CIT-005 checks. Runs 100% locally."
+        ),
+        "annotations": _annotations(read_only=False, destructive=False, idempotent=True, open_world=False),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "notes_paths": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "List of local .pdf files, .md reading notes, or directories.",
+                },
+                "notes_path": {"type": "string", "description": "Single local .pdf, .md file, or directory."},
+                "notes_texts": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional list of inline Zotero/Obsidian Markdown note strings.",
+                },
+                "bib_path": {"type": "string", "description": "Optional local .bib file to enrich authors, years, titles, and DOIs."},
+                "bib_text": {"type": "string", "description": "Optional inline BibTeX text."},
+                "paper_links": {
+                    "type": "object",
+                    "additionalProperties": {"type": "string"},
+                    "description": "Optional explicit map of raw key or filename -> target citekey (or ''/'__SEPARATE__' to keep separate).",
+                },
+                "allow_auto_link": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Conservatively link PDFs and matching notes without .bib when unambiguous (default: true).",
+                },
+                "lang": {"type": "string", "enum": ["en", "zh"], "default": "en"},
+                "output_outline_path": {"type": "string", "description": "Optional file path to save the Literature Review Outline Markdown."},
+                "output_strength_path": {"type": "string", "description": "Optional file path to save 3-column citation_strength.csv."},
+                "overwrite": {"type": "boolean", "default": False, "description": "Allow overwriting output paths if they exist."},
+            },
+            "anyOf": [
+                {"required": ["notes_paths"]},
+                {"required": ["notes_path"]},
+                {"required": ["notes_texts"]},
+            ],
+        },
+    },
+    {
+        "name": "compare_manuscript_drafts",
+        "title": "Compare Manuscript Revisions (v1 vs v2 across .docx / .md / .tex)",
+        "description": (
+            "Compare two manuscript revisions (v1 vs v2 across .docx, .md, and .tex, including cross-format pairs) "
+            "to surface section/word deltas, quantitative value changes (n, %, mean +/- SD, p-values, units), "
+            "citation additions/removals, epistemic tone upgrades on retained citations, and a copy-ready bilingual "
+            "Summary of Revisions for advisors. Runs 100% locally."
+        ),
+        "annotations": _annotations(read_only=True, open_world=False),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "old_path": {"type": "string", "description": "Path to earlier draft (.docx, .md, or .tex)."},
+                "new_path": {"type": "string", "description": "Path to revised draft (.docx, .md, or .tex)."},
+                "old_text": {"type": "string", "description": "Inline earlier draft text (used if old_path is omitted)."},
+                "new_text": {"type": "string", "description": "Inline revised draft text (used if new_path is omitted)."},
+                "old_format": {"type": "string", "enum": ["markdown", "latex"], "default": "markdown"},
+                "new_format": {"type": "string", "enum": ["markdown", "latex"], "default": "markdown"},
+                "old_label": {"type": "string", "default": ""},
+                "new_label": {"type": "string", "default": ""},
+                "lang": {"type": "string", "enum": ["en", "zh"], "default": "en"},
             },
         },
     },
@@ -1416,18 +1497,38 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name == "rebuttal_studio":
             action = args.get("action", "check")
             comments_raw = ""
+            docx_expected = None
+            docx_raw_comments = None
+            docx_meta = None
             if args.get("comments_path"):
-                comments_raw = Path(str(args["comments_path"])).read_text(encoding="utf-8-sig")
+                cp = Path(str(args["comments_path"]))
+                if cp.suffix.lower() == ".docx":
+                    docx_expected, docx_raw_comments, docx_meta = parse_docx_advisor_comments(cp)
+                else:
+                    comments_raw = cp.read_text(encoding="utf-8-sig")
             elif args.get("comments_text"):
                 comments_raw = str(args["comments_text"])
 
             if action == "scaffold":
+                if docx_expected is not None:
+                    tpl = scaffold_response_letter(docx_expected, lang=str(args.get("lang", "en")))
+                    return _tool_ok(
+                        {
+                            "source_type": "docx_advisor_comments",
+                            "comments_parsed": len(docx_expected),
+                            "comment_ids": [c.comment_id for c in docx_expected],
+                            "docx_comments": [c.to_dict() for c in (docx_raw_comments or [])],
+                            "docx_meta": docx_meta or {},
+                            "template_markdown": tpl,
+                        }
+                    )
                 if not comments_raw:
-                    return _tool_err("Provide 'comments_path' or 'comments_text' for scaffold action.")
+                    return _tool_err("Provide 'comments_path' (.txt/.md/.docx) or 'comments_text' for scaffold action.")
                 comments = parse_reviewer_comments(comments_raw)
                 tpl = scaffold_response_letter(comments, lang=str(args.get("lang", "en")))
                 return _tool_ok(
                     {
+                        "source_type": "text_reviewer_comments",
                         "comments_parsed": len(comments),
                         "comment_ids": [c.comment_id for c in comments],
                         "template_markdown": tpl,
@@ -1460,6 +1561,7 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 resp_raw,
                 response_file=resp_name,
                 comments_text=comments_raw or None,
+                expected_comments=docx_expected,
                 revised_manuscript=ms,
                 max_line_override=int(max_line) if max_line is not None else None,
                 disabled_rules=cfg.disabled_rules,
@@ -1529,11 +1631,19 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 )
             if args.get("rebuttal_path"):
                 reb_raw = Path(str(args["rebuttal_path"])).read_text(encoding="utf-8-sig")
-                comm_raw = Path(str(args["comments_path"])).read_text(encoding="utf-8-sig") if args.get("comments_path") else None
+                comm_raw = None
+                exp_comm = None
+                if args.get("comments_path"):
+                    cp = Path(str(args["comments_path"]))
+                    if cp.suffix.lower() == ".docx":
+                        exp_comm, _, _ = parse_docx_advisor_comments(cp)
+                    else:
+                        comm_raw = cp.read_text(encoding="utf-8-sig")
                 reb_rep = audit_rebuttal(
                     reb_raw,
                     response_file=str(args["rebuttal_path"]),
                     comments_text=comm_raw,
+                    expected_comments=exp_comm,
                     revised_manuscript=ms,
                     disabled_rules=cfg.disabled_rules,
                 )
@@ -1586,6 +1696,122 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             cmd = str(args.get("command", "paperrigor"))
             snippet = render_agent_config(client=client, command=cmd)
             return _tool_ok({"client": client, "command": cmd, "snippet": snippet})
+
+        if name == "synthesize_reading_notes":
+            paths_in: list[str] = []
+            if args.get("notes_paths"):
+                paths_in.extend(str(p) for p in args["notes_paths"])
+            if args.get("notes_path"):
+                paths_in.append(str(args["notes_path"]))
+            texts_in: list[str] = [str(t) for t in (args.get("notes_texts") or []) if str(t).strip()]
+            if not paths_in and not texts_in:
+                return _tool_err("Provide 'notes_paths', 'notes_path', or 'notes_texts'.")
+
+            cards = []
+            pdf_diags: list[dict[str, Any]] = []
+            for raw_p in paths_in:
+                p = Path(raw_p)
+                if not p.exists():
+                    return _tool_err(f"Reading input path not found: {p}")
+                if p.is_file() and p.suffix.lower() == ".pdf":
+                    pdoc = extract_pdf_file(p)
+                    pdf_diags.append(
+                        {
+                            "file": str(p),
+                            "backend": pdoc.backend,
+                            "extraction_quality": pdoc.extraction_quality,
+                            "total_pages": pdoc.total_pages,
+                            "warnings": pdoc.warnings,
+                        }
+                    )
+                    cards.extend(extract_pdf_reading_cards(pdoc))
+                else:
+                    cards.extend(load_reading_cards(p))
+            for idx, txt in enumerate(texts_in, start=1):
+                cards.extend(parse_zotero_or_obsidian_notes(txt, source_file=f"<inline_note_{idx}.md>"))
+
+            bib_entries = None
+            if args.get("bib_path"):
+                bib_entries = parse_bibtex_file(args["bib_path"])
+            elif args.get("bib_text"):
+                bib_entries = parse_bibtex_text(str(args["bib_text"]), "<inline.bib>")
+
+            lang = str(args.get("lang") or "en")
+            raw_links = args.get("paper_links")
+            paper_links = (
+                {str(k): str(v) for k, v in raw_links.items()}
+                if isinstance(raw_links, dict)
+                else None
+            )
+            allow_auto_link = bool(args.get("allow_auto_link", True))
+            syn = synthesize_reading_cards(
+                cards,
+                bib_entries=bib_entries,
+                lang=lang,
+                paper_links=paper_links,
+                allow_auto_link=allow_auto_link,
+            )
+            if pdf_diags:
+                syn["pdf_diagnostics"] = pdf_diags
+
+            overwrite = bool(args.get("overwrite", False))
+            if args.get("output_outline_path"):
+                dest = Path(str(args["output_outline_path"]))
+                if dest.exists() and not overwrite:
+                    return _tool_err(f"Refusing to overwrite '{dest}'. Pass overwrite=true to replace it.")
+                _atomic_write_text(dest, syn["outline_markdown"])
+                syn["written_outline_path"] = str(dest)
+            if args.get("output_strength_path"):
+                dest_s = Path(str(args["output_strength_path"]))
+                if dest_s.exists() and not overwrite:
+                    return _tool_err(f"Refusing to overwrite '{dest_s}'. Pass overwrite=true to replace it.")
+                _atomic_write_text(dest_s, syn["citation_strength_csv"])
+                syn["written_strength_path"] = str(dest_s)
+            return _tool_ok(syn)
+
+        if name == "compare_manuscript_drafts":
+            old_path = args.get("old_path")
+            new_path = args.get("new_path")
+            old_text = args.get("old_text")
+            new_text = args.get("new_text")
+            if not old_path and not old_text:
+                return _tool_err("Provide either 'old_path' or 'old_text'.")
+            if not new_path and not new_text:
+                return _tool_err("Provide either 'new_path' or 'new_text'.")
+
+            if old_path:
+                old_ms = parse_manuscript(old_path)
+                old_lbl = str(args.get("old_label") or Path(str(old_path)).name)
+            else:
+                ofmt = str(args.get("old_format") or "markdown").lower()
+                old_ms = (
+                    parse_latex_text(str(old_text), "draft_v1.tex")
+                    if ofmt == "latex"
+                    else parse_markdown_text(str(old_text), "draft_v1.md")
+                )
+                old_lbl = str(args.get("old_label") or "draft_v1")
+
+            if new_path:
+                new_ms = parse_manuscript(new_path)
+                new_lbl = str(args.get("new_label") or Path(str(new_path)).name)
+            else:
+                nfmt = str(args.get("new_format") or "markdown").lower()
+                new_ms = (
+                    parse_latex_text(str(new_text), "draft_v2.tex")
+                    if nfmt == "latex"
+                    else parse_markdown_text(str(new_text), "draft_v2.md")
+                )
+                new_lbl = str(args.get("new_label") or "draft_v2")
+
+            diff_res = compare_manuscripts(
+                old_ms,
+                new_ms,
+                old_label=old_lbl,
+                new_label=new_lbl,
+                lang=str(args.get("lang") or "en"),
+            )
+            diff_res["text_summary"] = render_diff_text(diff_res)
+            return _tool_ok(diff_res)
 
         return _tool_err(f"Unknown tool: {name}")
     except (ValueError, FileNotFoundError, IsADirectoryError, PermissionError, OSError, KeyError) as exc:
@@ -1706,11 +1932,11 @@ def handle_mcp_request(msg: dict[str, Any]) -> dict[str, Any] | None:
                 },
                 "serverInfo": {"name": "paperrigor", "version": __version__},
                 "instructions": (
-                    "PaperRigor provides 18 deterministic local-first tools for academic reading decoding, "
-                    "3-layer reading notes, Zotero/Obsidian note-to-ledger import, reading/phrasebank lookup, "
-                    "manuscript & terminology auditing (with paperrigor.toml auto-discovery), opt-in quantitative "
-                    "claim-vs-source verification against CSV/TSV/JSON tables (DAT-001..006), BibTeX hygiene, "
-                    "rebuttal scaffolding/checking, checklists, and workspace setup. "
+                    f"PaperRigor provides {len(MCP_TOOLS)} deterministic local-first tools for PDF/Zotero reading decoding "
+                    "and multi-paper literature synthesis, native Word (.docx)/LaTeX/Markdown manuscript & terminology auditing "
+                    "(with paperrigor.toml auto-discovery), cross-format v1-to-v2 draft comparison, opt-in quantitative "
+                    "verification (L0 audit-sheet, L1 metrics.json, L2 data_claims.csv), decoupled recman bridge checks, "
+                    "BibTeX hygiene, Word advisor comment & peer-review rebuttal scaffolding/checking, checklists, and workspace setup. "
                     "Only `verify_bibtex_online` (openWorldHint=true) contacts external registries (Crossref/OpenAlex, DOIs only)."
                 ),
             }

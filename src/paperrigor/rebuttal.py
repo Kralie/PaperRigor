@@ -205,6 +205,40 @@ def parse_reviewer_comments(text: str) -> list[ReviewerComment]:
     return comments
 
 
+def docx_comments_to_reviewer_comments(docx_comments: list) -> list[ReviewerComment]:
+    """Convert Word margin DocxComment objects into ReviewerComment items with section/anchor context."""
+    items: list[ReviewerComment] = []
+    for idx, c in enumerate(docx_comments, start=1):
+        cid = c.comment_id or f"ADV.{idx}"
+        reviewer = f"Advisor ({c.author})" if c.author else "Advisor"
+        loc_parts: list[str] = []
+        if c.section:
+            loc_parts.append(c.section)
+        if c.paragraph_no:
+            loc_parts.append(f"Para {c.paragraph_no}")
+        prefix = f"[{' · '.join(loc_parts)}] " if loc_parts else ""
+        anchor_suffix = f' (Commented span: "{c.anchor_text[:120]}")' if c.anchor_text else ""
+        items.append(
+            ReviewerComment(
+                comment_id=cid,
+                reviewer=reviewer,
+                text=f"{prefix}{c.text}{anchor_suffix}".strip(),
+            )
+        )
+    return items
+
+
+def parse_docx_advisor_comments(
+    path_or_bytes: str | bytes,
+    filename: str = "<advisor_draft.docx>",
+) -> tuple[list[ReviewerComment], list, dict]:
+    """Extract Word margin comments from a .docx file or bytes as ReviewerComment + raw DocxComment + metadata."""
+    from .docx_parser import extract_docx_comments
+
+    raw_comments, meta = extract_docx_comments(path_or_bytes, filename=filename)
+    return docx_comments_to_reviewer_comments(raw_comments), raw_comments, meta
+
+
 def scaffold_response_letter(comments: list[ReviewerComment], lang: str = "en") -> str:
     """Generate a structured, self-contained Point-by-Point Response Letter Markdown template."""
     lines: list[str] = []
@@ -241,8 +275,17 @@ def scaffold_response_letter(comments: list[ReviewerComment], lang: str = "en") 
             ]
         )
 
-    last_reviewer = ""
+    grouped_reviewers: list[str] = []
+    by_reviewer: dict[str, list[ReviewerComment]] = {}
     for item in comments:
+        if item.reviewer not in by_reviewer:
+            grouped_reviewers.append(item.reviewer)
+            by_reviewer[item.reviewer] = []
+        by_reviewer[item.reviewer].append(item)
+
+    ordered_comments = [c for rev in grouped_reviewers for c in by_reviewer[rev]]
+    last_reviewer = ""
+    for item in ordered_comments:
         if item.reviewer != last_reviewer:
             lines.append(f"## {item.reviewer}")
             lines.append("")
@@ -290,6 +333,7 @@ def audit_rebuttal(
     revised_manuscript: ParsedManuscript | None = None,
     disabled_rules: set[str] | list[str] | None = None,
     max_line_override: int | None = None,
+    expected_comments: list[ReviewerComment] | None = None,
 ) -> AuditReport:
     """Audit a drafted peer-review response letter for completeness, line-number accuracy, and collegial tone."""
     response_text = response_text.lstrip("\ufeff")
@@ -349,10 +393,14 @@ def audit_rebuttal(
                 )
             )
 
-    # 4. Comment coverage check against raw reviewer comments (accept both R1.1 and Comment 1.1)
+    # 4. Comment coverage check against raw reviewer or Word advisor comments
     expected_ids: list[str] = []
-    if comments_text:
+    parsed_comments: list[ReviewerComment] = []
+    if expected_comments is not None:
+        parsed_comments = list(expected_comments)
+    elif comments_text:
         parsed_comments = parse_reviewer_comments(comments_text)
+    if parsed_comments:
         expected_ids = [c.comment_id for c in parsed_comments]
         for cid in expected_ids:
             patterns = [r"(?<![A-Za-z0-9])" + re.escape(cid) + r"(?![A-Za-z0-9])"]
@@ -370,10 +418,10 @@ def audit_rebuttal(
                         rule_id="REB-004",
                         severity=Severity.P0,
                         category="Peer-Review Rebuttal",
-                        message=f"Reviewer comment '{cid}' is missing from the response letter.",
+                        message=f"Reviewer/advisor comment '{cid}' is missing from the response letter.",
                         file=response_file,
                         line=1,
-                        suggestion=f"Add a dedicated section addressing '{cid}' so 100% of reviewer comments receive explicit replies.",
+                        suggestion=f"Add a dedicated section addressing '{cid}' so 100% of comments receive explicit replies.",
                         reference="Bahadoran et al. (2022) 'Answering Completely'",
                     )
                 )
@@ -469,7 +517,7 @@ def audit_rebuttal(
 
     # 6. Check whether revised text quotes are provided (exclude reviewer-comment blockquotes)
     response_heading_pat = re.compile(
-        r"^#{2,4}\s+(?:(?:R[0-9A-Za-z]+\.\d+|ED\.\d+)|"
+        r"^#{2,4}\s+(?:(?:R[0-9A-Za-z]+\.\d+|ED\.\d+|ADV\.\d+)|"
         r"(?:(?:Reviewer\s*\d+\s*[-,:：]?\s*)?(?:Comment|Point|Issue|Question|意见|问题)\s*#?\s*\d+(?:\.\d+)?))",
         re.IGNORECASE,
     )
@@ -479,6 +527,9 @@ def audit_rebuttal(
     prev_was_rev_quote = False
     for line in resp_lines:
         stripped = line.strip()
+        if not stripped:
+            prev_was_rev_quote = False
+            continue
         if response_heading_pat.match(stripped):
             in_reviewer_quote = True
             prev_was_rev_quote = False
@@ -501,6 +552,9 @@ def audit_rebuttal(
                     revision_quote_blocks += 1
                 prev_was_rev_quote = True
         else:
+            # Any non-heading, non-comment prose paragraph after the reviewer quote begins the author's reply
+            if not stripped.startswith("#") and not stripped.startswith("---"):
+                in_reviewer_quote = False
             prev_was_rev_quote = False
 
     if len(response_blocks) >= 2 and revision_quote_blocks < len(response_blocks):
@@ -518,7 +572,7 @@ def audit_rebuttal(
         )
 
     executed_rules = ["REB-001", "REB-002", "REB-003", "REB-005", "REB-006"]
-    if comments_text:
+    if comments_text or expected_comments:
         executed_rules.append("REB-004")
     executed_rules = [r for r in executed_rules if r not in disabled]
     if disabled:

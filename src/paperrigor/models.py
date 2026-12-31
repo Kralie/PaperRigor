@@ -158,7 +158,7 @@ class AuditReport:
     """Unified report emitted by manuscript, BibTeX, ledger, reading, or rebuttal audits."""
 
     tool: str = "PaperRigor"
-    version: str = "0.8.1"
+    version: str = "0.9.2"
     target: str = ""
     profile: str = "general"
     findings: list[Finding] = field(default_factory=list)

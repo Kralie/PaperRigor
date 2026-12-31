@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import re
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 from .data_claims import (
@@ -39,16 +40,41 @@ from .models import CaptionItem, Finding, ParsedManuscript, Severity, SourceLine
 # ---------------------------------------------------------------------------
 
 _SUBGROUP_RE = re.compile(
-    r"\b(?:per\s+(?:group|arm|cohort|condition|batch|class|fold|cluster|site|category|treatment|replicate)|"
-    r"each\s+(?:group|arm|cohort|condition|batch|class|fold|site|treatment)|"
-    r"in\s+(?:the\s+)?(?:control|treatment|treated|placebo|baseline|reference|intervention|validation|test|training|holdout|pilot|discovery|replication)\s+"
+    r"\b(?:per\s+(?:group|arm|cohort|condition|batch|class|fold|cluster|site|category|treatment|replicate|subgroup|stratum|set)|"
+    r"each\s+(?:group|arm|cohort|condition|batch|class|fold|cluster|site|treatment|subgroup|stratum|set)|"
+    r"(?:n\s*=\s*\d+|\d+\s*(?:samples?|patients?|subjects?|participants?|mice|animals?|rats|chips?|devices?|cells?|cases?|specimens?|units?|trials?|observations?))\s+each|"
+    r"each\s+(?:with|of|containing|having|comprising|consisting\s+of|assigned|allocated|received)\s+(?:n\s*=\s*)?\d+|"
+    r"(?:two|three|four|five|six|seven|eight|\d+)\s+(?:equal(?:ly)?[- ]sized\s+|equal\s+)?(?:groups?|arms?|cohorts?|conditions?|batches?|subsets?|subgroups?|strata)\s+(?:of|with)\s+(?:n\s*=\s*)?\d+|"
+    r"(?:divided|split|randomized|randomised|allocated|assigned|stratified|partitioned|grouped)\s+(?:equally\s+|randomly\s+)?into\s+(?:two|three|four|five|six|seven|eight|\d+)\s+(?:equal(?:ly)?[- ]sized\s+|equal\s+)?(?:groups?|arms?|cohorts?|conditions?|subsets?|subgroups?|strata)|"
+    r"(?:in|for|of|within)\s+(?:the\s+)?(?:control|treatment|treated|placebo|baseline|reference|intervention|validation|test|training|holdout|pilot|discovery|replication)\s+"
     r"(?:group|arm|cohort|set|split|subset|batch|samples?)?|"
-    r"(?:group|cohort|arm|cluster|batch|subset|subgroup|subcohort|class)\s+[A-Z0-9]\b|"
+    r"(?:in|for|of|within)\s+(?:the\s+)?[A-Za-z0-9\-]+(?:\s+[A-Za-z0-9\-]+)?\s+(?:group|arm|subgroup|subcohort|stratum|branch|condition)|"
+    r"(?:both|either|first|second|third)\s+(?:groups?|arms?|cohorts?|conditions?)|"
+    r"(?:group|cohort|arm|cluster|batch|subset|subgroup|subcohort|class|stratum)\s+[A-Z0-9]\b|"
     r"sub-?(?:group|set|cohort|sample)s?|training\s+set|test(?:ing)?\s+set|validation\s+set|"
     r"(?:technical|biological)\s+replicates?|replicates?\s+per|cross[- ]validation|k[- ]?fold|folds?)\b|"
-    r"(?:每组|各组|对照组|实验组|处理组|干预组|测试组|验证组|训练集|测试集|验证集|子集|亚组|独立重复|技术重复|生物重复|批次|每批|折交叉)",
+    r"(?:每[个一]?(?:组|臂|批|队列|条件)|各[个]?(?:组|臂)|分组|子组|对照组|实验组|处理组|干预组|测试组|验证组|训练集|测试集|验证集|子集|亚组|独立重复|技术重复|生物重复|批次|每批|折交叉|"
+    r"(?:[两二三四五六七八九十\d]+)\s*(?:个)?(?:组|臂|队列|亚组|条件|批次)\s*(?:各|每[组臂个]?)\s*(?:[为有含纳入分配]?\s*)?(?:[nN]\s*=\s*)?\d+|"
+    r"(?:随机|平均|均|等量)?分[为成]\s*[两二三四五六七八九十\d]+\s*(?:个)?(?:组|臂|队列|亚组|条件)|"
+    r"(?<![地界国方])各\s*(?:[nN]\s*=\s*)?\d+\s*(?:例|名|个|只|份|批|件|颗|台|支|样本|样品|患者|受试者|小鼠|器件|芯片)?|"
+    r"[\u4e00-\u9fffA-Za-z0-9]{1,8}(?<!入)(?:组|臂)\s*(?:[（(]\s*(?:[nN]\s*=\s*)?\d+|(?:为|有|含|纳入)?\s*(?:[nN]\s*=\s*)?\d+))",
     re.IGNORECASE,
 )
+
+_TOTAL_MARKER_RE = re.compile(
+    r"\b(?:total(?:\s+of)?|in\s+total|overall|altogether|combined|pooled|"
+    r"entire\s+(?:cohort|sample|dataset)|full\s+(?:cohort|sample)|final\s+(?:cohort|sample)|all\s+\d+)\b|"
+    r"(?:总(?:样本量?|样本数|样品数|数|计|共|体)?\s*(?:为|达|=|：|:)?|共(?:纳入|招募|收集|采集|制备|评估|测试|包含|计|有|入组|\s*(?:[nN]\s*=\s*)?\d+)|合计|总共|总体)",
+    re.IGNORECASE,
+)
+
+_PARTITION_VERB_RE = re.compile(
+    r"\b(?:divided|split|randomized|randomised|allocated|assigned|stratified|partitioned|grouped)\s+(?:equally\s+|randomly\s+)?into\b|"
+    r"(?:(?:随机|平均|均|等量)?分[为成]|分为|分成)",
+    re.IGNORECASE,
+)
+
+_MULTI_INDEX_N_RE = re.compile(r"\b[nN]_?[1-9]\s*=")
 
 _ATTRITION_RE = re.compile(
     r"\b(?:exclud(?:ed|ing)|dropp(?:ed|ing)|remov(?:ed|ing)|filter(?:ed|ing)|discard(?:ed|ing)|"
@@ -56,7 +82,8 @@ _ATTRITION_RE = re.compile(
     r"after\s+(?:qc|quality\s+control|exclu\w+|filter\w+|remov\w+|screen\w+)|"
     r"leaving|remaining|retained|final\s+(?:analytic|valid|included|eligible)|"
     r"initially\s+(?:enrolled|screened|recruited|collected|fabricated|prepared)|"
-    r"screened|assessed\s+for\s+eligibility|out\s+of|of\s+(?:the\s+)?\d+)\b|"
+    r"screened|assessed\s+for\s+eligibility|out\s+of|\d+\s+of\s+(?:the\s+)?\d+|"
+    r"of\s+the\s+\d+\s+(?:initial|enrolled|screened|fabricated|prepared|patients|samples|participants|subjects|chips|devices|cells|mice|specimens|cases))\b|"
     r"(?:剔除|排除|去除|删去|脱落|失访|未通过质控|质控后|筛选后|剩余|保留|最终纳入|初筛|最初(?:入组|采集|制备))",
     re.IGNORECASE,
 )
@@ -257,18 +284,54 @@ def _extract_attrition_pairs(ms: ParsedManuscript, line_bucket: dict[tuple[str, 
     return pairs
 
 
-def _extract_unambiguous_sample_size(sentence: str) -> int | None:
-    """Return a single unambiguous overall sample size integer from a sentence, or None."""
-    if _SUBGROUP_RE.search(sentence) or _ATTRITION_RE.search(sentence):
-        return None
-    if _CITATION_CTX_RE.search(sentence) or _SIM_OR_NON_SAMPLE_N_RE.search(sentence):
-        return None
+def _local_clause_for_span(text: str, start: int, end: int) -> str:
+    """Return the local clause containing [start, end) bounded by punctuation and partition verbs."""
+    seps = ",;，；、()（）:："
+    left = start
+    while left > 0 and text[left - 1] not in seps:
+        left -= 1
+    right = end
+    n = len(text)
+    while right < n and text[right] not in seps:
+        right += 1
+    # Also split at partition verbs ("divided into", "分为", etc.) so a single-clause sentence like
+    # "A total of 28 samples were divided into two groups of 14 each" separates total (28) from subgroup (14).
+    sub_text = text[left:right]
+    rel_s = start - left
+    rel_e = end - left
+    c_left = 0
+    c_right = len(sub_text)
+    for pm in _PARTITION_VERB_RE.finditer(sub_text):
+        if pm.start() >= rel_e:
+            c_right = min(c_right, pm.start())
+        elif pm.end() <= rel_s:
+            c_left = max(c_left, pm.start())
+    return sub_text[c_left:c_right].strip()
+
+
+def _extract_sample_size_mentions(sentence: str) -> tuple[int | None, list[int]]:
+    """Separate an unambiguous overall sample size from per-group/subgroup sample sizes.
+
+    Returns ``(overall_n, subgroup_ns)``:
+    - If a sentence explicitly reports BOTH an overall total and per-group splits
+      (e.g., ``A total of 30 patients were divided into two groups (n = 15 each)``
+      or ``总样本量 n = 30，两组各 15 例`` or ``N = 30 (n = 15 per group)``),
+      returns ``(30, [15])`` so overall drift checks stay active while per-group
+      allocations never trigger false CON-001 conflicts.
+    - If a sentence reports only per-group/subgroup sizes (including equal-sized
+      multi-arm splits like ``coated (n = 15) and bare (n = 15)`` or ``两组各 15 例``),
+      returns ``(None, [15, ...])``.
+    - If a sentence reports a single unqualified overall sample size, returns ``(val, [])``.
+    """
+    if _ATTRITION_RE.search(sentence) or _CITATION_CTX_RE.search(sentence) or _SIM_OR_NON_SAMPLE_N_RE.search(sentence):
+        return None, []
     norm = normalize_span_for_numbers(sentence)
-    # Exclude explicit multi-group comparison like "n1 = 10, n2 = 12" or "n = 10 vs 12"
-    if re.search(r"\b[nN]_?[12]\s*=|\bvs\.?\b|\bversus\b", norm, re.IGNORECASE):
-        return None
-    vals: set[int] = set()
-    for pat in _SAMPLE_SIZE_PATTERNS:
+    if re.search(r"\bvs\.?\b|\bversus\b", norm, re.IGNORECASE):
+        return None, []
+
+    # Collect all sample-size matches deduplicated by numeric token span (start, end)
+    by_num_span: dict[tuple[int, int], tuple[int, int, int, bool]] = {}
+    for pat_idx, pat in enumerate(_SAMPLE_SIZE_PATTERNS):
         for m in pat.finditer(norm):
             raw = m.group(1).strip()
             try:
@@ -277,10 +340,98 @@ def _extract_unambiguous_sample_size(sentence: str) -> int | None:
                 continue
             if iv < 2 or iv > 10_000_000:
                 continue
-            vals.add(iv)
-    if len(vals) == 1:
-        return next(iter(vals))
-    return None
+            ns, ne = m.span(1)
+            fs, fe = m.span(0)
+            is_upper_n = pat_idx == 0 and norm[fs:fs + 1] == "N"
+            prev = by_num_span.get((ns, ne))
+            if prev is None:
+                by_num_span[(ns, ne)] = (fs, fe, iv, is_upper_n)
+            else:
+                pfs, pfe, piv, pup = prev
+                by_num_span[(ns, ne)] = (min(pfs, fs), max(pfe, fe), piv, pup or is_upper_n)
+
+    if not by_num_span:
+        return None, []
+
+    mentions = [
+        (fs, fe, iv, is_upper_n)
+        for (_ns, _ne), (fs, fe, iv, is_upper_n) in sorted(by_num_span.items(), key=lambda kv: kv[0][0])
+    ]
+
+    # Classify each mention locally as total vs subgroup
+    has_upper_n = any(is_up for _, _, _, is_up in mentions)
+    has_lower_n = any(not is_up for _, _, _, is_up in mentions)
+    has_partition_verb = bool(_PARTITION_VERB_RE.search(norm))
+    sent_has_subgroup = bool(_SUBGROUP_RE.search(norm)) or bool(_MULTI_INDEX_N_RE.search(norm))
+
+    total_vals: list[int] = []
+    sub_vals: list[int] = []
+    plain_vals: list[int] = []
+
+    for fs, fe, iv, is_upper_n in mentions:
+        clause = _local_clause_for_span(norm, fs, fe)
+        local_sub = bool(_SUBGROUP_RE.search(clause)) or bool(_MULTI_INDEX_N_RE.search(clause))
+        local_tot = bool(_TOTAL_MARKER_RE.search(clause)) or (
+            has_upper_n and has_lower_n and is_upper_n and not local_sub
+        )
+        # If the same short clause contains both total and subgroup markers (e.g. "total 30 in two groups of 15"),
+        # check the immediate window left/right of this specific match.
+        if local_sub and local_tot:
+            left_win = norm[max(0, fs - 20): fe]
+            right_win = norm[fs: min(len(norm), fe + 20)]
+            if _SUBGROUP_RE.search(right_win) or _SUBGROUP_RE.search(left_win):
+                # Prefer total only if total marker is immediately before this number and subgroup is not
+                if _TOTAL_MARKER_RE.search(left_win) and not _SUBGROUP_RE.search(left_win) and not re.search(r"\beach\b|\bper\b|每组|各", right_win, re.IGNORECASE):
+                    local_sub = False
+                else:
+                    local_tot = False
+        # APA N = 30 paired with smaller n = 15 in same sentence
+        if has_upper_n and has_lower_n and not is_upper_n and not local_tot:
+            max_upper = max(v for _, _, v, up in mentions if up)
+            if iv < max_upper:
+                local_sub = True
+
+        if local_tot and not local_sub:
+            total_vals.append(iv)
+        elif local_sub:
+            sub_vals.append(iv)
+        else:
+            # Check if immediately preceding a partition verb ("30 patients were divided into two groups of 15")
+            if has_partition_verb:
+                after_txt = norm[fe:]
+                pm = _PARTITION_VERB_RE.search(after_txt)
+                if pm is not None and pm.start() <= 40:
+                    total_vals.append(iv)
+                    continue
+            plain_vals.append(iv)
+
+    # Case 1: Unambiguous explicit total present (even alongside per-group splits)
+    uniq_tot = sorted(set(total_vals))
+    if len(uniq_tot) == 1:
+        # Ensure no conflicting larger plain value exists
+        tval = uniq_tot[0]
+        if not any(pv != tval for pv in plain_vals):
+            return tval, sub_vals
+        return None, sub_vals
+
+    # Case 2: Sentence is subgroup/multi-group context with no single explicit total
+    if sent_has_subgroup or sub_vals:
+        all_sub = sub_vals + plain_vals + total_vals
+        return None, all_sub
+
+    # Case 3: Multiple distinct non-overlapping sample-size mentions in the same sentence
+    # (even when numerically equal, e.g. "hydrogel (n = 15) and bare (n = 15)") -> multi-group split
+    if len(mentions) >= 2:
+        return None, [iv for _, _, iv, _ in mentions]
+
+    # Case 4: Single unqualified overall sample size
+    return mentions[0][2], []
+
+
+def _extract_unambiguous_sample_size(sentence: str) -> int | None:
+    """Return a single unambiguous overall sample size integer from a sentence, or None."""
+    overall, _sub = _extract_sample_size_mentions(sentence)
+    return overall
 
 
 def _values_compatible_coarser(
@@ -339,6 +490,12 @@ def _audit_con_001(
         "results": [],
         "conclusion": [],
     }
+    bucket_subgroups: dict[str, list[int]] = {
+        "abstract": [],
+        "methods": [],
+        "results": [],
+        "conclusion": [],
+    }
     abstained: list[str] = []
 
     for sl in ms.lines:
@@ -351,13 +508,20 @@ def _audit_con_001(
             continue
         clean_line = _STRIP_PR_TAGS_RE.sub("", sl.text).strip()
         for sent in _split_sentences(clean_line):
-            n_val = _extract_unambiguous_sample_size(sent)
+            n_val, sub_vals = _extract_sample_size_mentions(sent)
             if n_val is not None:
                 bucket_hits[bucket].append((n_val, sl, sent))
+            if sub_vals:
+                bucket_subgroups[bucket].extend(sub_vals)
 
     resolved: dict[str, tuple[int, SourceLine, str]] = {}
     for bucket, hits in bucket_hits.items():
         if not hits:
+            if bucket_subgroups[bucket]:
+                abstained.append(
+                    f"CON-001 distinguished per-group/subgroup sample size(s) "
+                    f"{sorted(set(bucket_subgroups[bucket]))} in section '{bucket}' from overall total"
+                )
             continue
         uniq = sorted({v for v, _, _ in hits})
         if len(uniq) > 1:
@@ -391,7 +555,7 @@ def _audit_con_001(
                     category="Manuscript Consistency",
                     message=(
                         f"Cross-section sample size conflict: {ref_bucket.capitalize()} reports n={ref_val} "
-                        f"({ref_sl.file}:{ref_sl.line_no}), whereas {other_bucket.capitalize()} reports n={oth_val}."
+                        f"({Path(ref_sl.file).name}:{ref_sl.line_no}), whereas {other_bucket.capitalize()} reports n={oth_val}."
                     ),
                     file=oth_sl.file,
                     line=oth_sl.line_no,
@@ -520,7 +684,7 @@ def _audit_con_002(
                                     severity=Severity.P0,
                                     category="Manuscript Consistency",
                                     message=(
-                                        f"Caption-vs-text sample size conflict for {display}: caption ({cap.file}:{cap.line_no}) "
+                                        f"Caption-vs-text sample size conflict for {display}: caption ({Path(cap.file).name}:{cap.line_no}) "
                                         f"states n={cap_n}, whereas main text states n={body_n}."
                                     ),
                                     file=sl.file,
@@ -558,7 +722,7 @@ def _audit_con_002(
                                     severity=Severity.P0,
                                     category="Manuscript Consistency",
                                     message=(
-                                        f"Caption-vs-text metric conflict for {display}: caption ({cap.file}:{cap.line_no}) "
+                                        f"Caption-vs-text metric conflict for {display}: caption ({Path(cap.file).name}:{cap.line_no}) "
                                         f"states {c_mean} ± {c_sd} {c_unit}".strip()
                                         + f", whereas main text states {b_mean} ± {b_sd} {b_unit}".strip()
                                         + "."
@@ -572,7 +736,7 @@ def _audit_con_002(
                             )
                     elif len(body_msd_hits) > 1:
                         abstained.append(
-                            f"CON-002 abstained on {display} body line {sl.file}:{sl.line_no}: {len(body_msd_hits)} mean±SD candidates"
+                            f"CON-002 abstained on {display} body line {Path(sl.file).name}:{sl.line_no}: {len(body_msd_hits)} mean±SD candidates"
                         )
 
     return findings, abstained, checks_run
@@ -691,7 +855,7 @@ def _audit_con_003(
                         category="Manuscript Consistency",
                         message=(
                             f"Repeated tag '{tag_key}' reports conflicting values across manuscript: "
-                            f"'{v1}' ({first_sl.file}:{first_sl.line_no}) vs. '{v2}' ({oth_sl.file}:{oth_sl.line_no})."
+                            f"'{v1}' ({Path(first_sl.file).name}:{first_sl.line_no}) vs. '{v2}' ({Path(oth_sl.file).name}:{oth_sl.line_no})."
                         ),
                         file=oth_sl.file,
                         line=oth_sl.line_no,
@@ -764,7 +928,7 @@ def _audit_con_003(
                         severity=Severity.P1,
                         category="Manuscript Consistency",
                         message=(
-                            f"Headline '{m_name}' drift: Abstract ({a_sl.file}:{a_sl.line_no}) states "
+                            f"Headline '{m_name}' drift: Abstract ({Path(a_sl.file).name}:{a_sl.line_no}) states "
                             f"{a_val}{a_unit}, whereas {target_bucket.capitalize()} states {t_val}{t_unit}."
                         ),
                         file=t_sl.file,
