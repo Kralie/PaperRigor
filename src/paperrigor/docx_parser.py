@@ -31,6 +31,7 @@ from .models import (
     CaptionItem,
     CitationOccurrence,
     ParsedManuscript,
+    ParsedTable,
     SectionSpan,
     SourceLine,
 )
@@ -533,6 +534,8 @@ def parse_docx_bytes(
             else:
                 captions.append(CaptionItem(kind="table", text=cap_body, file=filename, line_no=lno, number=mt.group("tnum") or ""))
 
+    parsed_tables: list[ParsedTable] = []
+
     for child in body:
         if child.tag == f"{_W}p":
             line_no += 1
@@ -568,10 +571,29 @@ def parse_docx_bytes(
 
         elif child.tag == f"{_W}tbl":
             stats["tables"] += 1
+            tbl_idx = stats["tables"]
+            tbl_start_line = line_no + 1
+            tbl_rows: list[list[str]] = []
+            tbl_row_spans: list[int] = []
+            tbl_has_merged = False
+
             for tr in child.findall(f"{_W}tr"):
                 row_cells: list[str] = []
                 row_zkeys: list[tuple[str, str]] = []
+                logical_span = 0
                 for tc in tr.findall(f"{_W}tc"):
+                    tc_pr = tc.find(f"{_W}tcPr")
+                    cspan = 1
+                    if tc_pr is not None:
+                        gs = tc_pr.find(f"{_W}gridSpan")
+                        if gs is not None:
+                            gval = gs.get(f"{_W}val")
+                            if gval and gval.isdigit() and int(gval) > 1:
+                                cspan = int(gval)
+                                tbl_has_merged = True
+                        if tc_pr.find(f"{_W}vMerge") is not None:
+                            tbl_has_merged = True
+                    logical_span += cspan
                     cell_parts: list[str] = []
                     for p in tc.findall(f"{_W}p"):
                         ctxt, cz = _extract_paragraph_text_and_anchors(
@@ -587,6 +609,34 @@ def parse_docx_bytes(
                     lines.append(SourceLine(text=row_line, raw_text=row_line, file=filename, line_no=line_no))
                     para_to_section[line_no] = current_section_title
                     _collect_citations_from_line(row_line, row_zkeys, line_no)
+                    tbl_rows.append(row_cells)
+                    tbl_row_spans.append(logical_span)
+
+            if tbl_rows:
+                # Bind nearest preceding table caption (within 3 paragraphs above table)
+                bound_cap = ""
+                bound_num = str(tbl_idx)
+                for cap in reversed(captions):
+                    if cap.kind == "table" and 0 <= (tbl_start_line - cap.line_no) <= 3:
+                        bound_cap = cap.text
+                        if cap.number:
+                            bound_num = cap.number
+                        break
+                parsed_tables.append(
+                    ParsedTable(
+                        table_id=f"T{tbl_idx}",
+                        number=bound_num,
+                        caption=bound_cap,
+                        headers=tbl_rows[0],
+                        rows=tbl_rows[1:],
+                        row_spans=tbl_row_spans,
+                        has_merged_cells=tbl_has_merged,
+                        file=filename,
+                        line_start=tbl_start_line,
+                        line_end=line_no,
+                        source_format="docx",
+                    )
+                )
 
     if not ms_title:
         if core_title:
@@ -608,6 +658,7 @@ def parse_docx_bytes(
         title_line=ms_title_line,
         lines=lines,
         captions=captions,
+        tables=parsed_tables,
         citations=citations,
         included_files=[filename],
     )

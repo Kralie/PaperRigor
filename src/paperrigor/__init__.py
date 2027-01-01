@@ -1,8 +1,8 @@
-"""PaperRigor: Local-first, agent-native reading-to-writing scientific rigor workbench."""
+"""PaperRigor: Local-first, agent-native full-lifecycle scientific evidence & quality workbench."""
 
 from __future__ import annotations
 
-__version__ = "0.9.2"
+__version__ = "0.10.0"
 
 from .bibtex import audit_bibtex, format_and_fix_bibtex, parse_bibtex_file, parse_bibtex_text
 from .bridge import (
@@ -14,6 +14,15 @@ from .bridge import (
     parse_recman_bridge_text,
 )
 from .checklist import render_checklist_csv, render_checklist_markdown
+from .claim_graph import (
+    audit_claim_graph,
+    export_citation_strength_rows,
+    load_claim_graph,
+    render_claim_graph_markdown,
+    render_claim_graph_mermaid,
+    save_claim_graph,
+    scaffold_claim_graph,
+)
 from .config import (
     VALID_FOCUS,
     CustomRuleConfig,
@@ -66,6 +75,7 @@ from .models import (
     Finding,
     LedgerRow,
     ParsedManuscript,
+    ParsedTable,
     SectionSpan,
     Severity,
     SourceLine,
@@ -114,6 +124,23 @@ from .reporters import (
     render_sarif,
     render_text,
 )
+from .review_ledger import (
+    DEFAULT_LEDGER_REL,
+    adjudicate_finding,
+    build_text_quote_anchor,
+    compute_finding_fingerprint,
+    export_handoff,
+    infer_ledger_workspace,
+    load_review_ledger,
+    new_review_ledger,
+    reanchor_locator,
+    record_closure_round_in_ledger,
+    save_review_ledger,
+    submit_agent_findings,
+    summarize_ledger,
+    sync_ledger,
+)
+from .revision_loop import render_closure_markdown, verify_revision_closure
 from .rules import (
     REGISTRY,
     SURFACE_FOLDING_ALLOWLIST,
@@ -124,6 +151,11 @@ from .rules import (
     run_terminology_audit_text,
 )
 from .scaffold import init_workspace
+from .stats_table import (
+    audit_statistical_consistency,
+    audit_tables_and_crossrefs,
+    parse_tables_from_manuscript,
+)
 from .synthesis import synthesize_reading_cards
 from .mcp_server import handle_mcp_request, render_agent_config, run_stdio_server
 
@@ -140,6 +172,7 @@ __all__ = [
     "CitationOccurrence",
     "CustomRuleConfig",
     "DATA_CLAIMS_HEADERS",
+    "DEFAULT_LEDGER_REL",
     "DataClaimRow",
     "DocxComment",
     "EPISTEMIC_LABELS",
@@ -153,6 +186,7 @@ __all__ = [
     "PROFILES",
     "PaperRigorConfig",
     "ParsedManuscript",
+    "ParsedTable",
     "PdfDocument",
     "PdfPage",
     "READING_EXAMPLES_BANK",
@@ -170,8 +204,10 @@ __all__ = [
     "VALID_DATA_OPS",
     "VALID_FOCUS",
     "VALID_ROUNDING_MODES",
+    "adjudicate_finding",
     "audit_bibtex",
     "audit_citation_epistemic_alignment",
+    "audit_claim_graph",
     "audit_data_claims",
     "audit_evidence_ledger",
     "audit_manuscript",
@@ -180,15 +216,21 @@ __all__ = [
     "audit_reading_text",
     "audit_rebuttal",
     "audit_recman_bridge",
+    "audit_statistical_consistency",
+    "audit_tables_and_crossrefs",
     "build_data_audit_sheet",
+    "build_text_quote_anchor",
     "check_rounding_match",
     "classify_epistemic_level",
     "compare_manuscripts",
+    "compute_finding_fingerprint",
     "compute_from_source",
     "convert_unit",
     "decode_academic_text",
     "docx_comments_to_reviewer_comments",
     "export_cards_to_ledger_csv",
+    "export_citation_strength_rows",
+    "export_handoff",
     "extract_docx_comments",
     "extract_pdf_bytes",
     "extract_pdf_file",
@@ -196,7 +238,9 @@ __all__ = [
     "format_and_fix_bibtex",
     "get_profile",
     "handle_mcp_request",
+    "infer_ledger_workspace",
     "init_workspace",
+    "load_claim_graph",
     "load_config",
     "load_data_claims",
     "load_evidence_ledger",
@@ -204,6 +248,8 @@ __all__ = [
     "load_reading_cards",
     "load_reading_cards_from_text",
     "load_recman_bridge",
+    "load_review_ledger",
+    "new_review_ledger",
     "normalize_focus",
     "parse_bibtex_file",
     "parse_bibtex_text",
@@ -220,11 +266,17 @@ __all__ = [
     "parse_metrics_json_text",
     "parse_recman_bridge_text",
     "parse_reviewer_comments",
+    "parse_tables_from_manuscript",
     "parse_zotero_or_obsidian_notes",
     "reading_cards_to_ledger_rows",
+    "reanchor_locator",
+    "record_closure_round_in_ledger",
     "render_agent_config",
     "render_checklist_csv",
     "render_checklist_markdown",
+    "render_claim_graph_markdown",
+    "render_claim_graph_mermaid",
+    "render_closure_markdown",
     "render_data_audit_sheet",
     "render_diff_text",
     "render_docx_as_plain_text",
@@ -239,9 +291,16 @@ __all__ = [
     "run_stdio_server",
     "run_terminology_audit",
     "run_terminology_audit_text",
+    "save_claim_graph",
+    "save_review_ledger",
+    "scaffold_claim_graph",
     "scaffold_data_claims_from_source",
     "scaffold_response_letter",
+    "submit_agent_findings",
+    "summarize_ledger",
+    "sync_ledger",
     "synthesize_reading_cards",
+    "verify_revision_closure",
     "write_starter_data_claims",
     "write_starter_ledger",
     "write_starter_metrics_json",

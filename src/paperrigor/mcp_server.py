@@ -21,8 +21,18 @@ from typing import Any, TextIO
 
 from . import __version__
 from .bibtex import audit_bibtex, format_and_fix_bibtex, parse_bibtex_file, parse_bibtex_text
-from .bridge import RECMAN_BRIDGE_HEADERS, VALID_BRIDGE_SCOPES
+from .bridge import RECMAN_BRIDGE_HEADERS, VALID_BRIDGE_SCOPES, load_recman_bridge
 from .checklist import render_checklist_csv, render_checklist_markdown
+from .claim_graph import (
+    CLAIM_GRAPH_SCHEMA_VERSION,
+    audit_claim_graph,
+    export_citation_strength_rows,
+    load_claim_graph,
+    render_claim_graph_markdown,
+    render_claim_graph_mermaid,
+    save_claim_graph,
+    scaffold_claim_graph,
+)
 from .config import VALID_FOCUS, PaperRigorConfig, load_config
 from .data_claims import (
     DATA_CLAIMS_HEADERS,
@@ -74,6 +84,22 @@ from .rebuttal import (
     scaffold_response_letter,
 )
 from .reporters import render_report
+from .review_ledger import (
+    ALLOWED_ADJUDICATION_DECISIONS,
+    ALLOWED_AGENT_ROLES,
+    DEFAULT_LEDGER_REL,
+    LEDGER_SCHEMA_VERSION,
+    adjudicate_finding,
+    export_handoff,
+    infer_ledger_workspace,
+    load_review_ledger,
+    record_closure_round_in_ledger,
+    save_review_ledger,
+    submit_agent_findings,
+    summarize_ledger,
+    sync_ledger,
+)
+from .revision_loop import render_closure_markdown, verify_revision_closure
 from .rules import (
     audit_manuscript,
     get_all_rules_catalog,
@@ -139,6 +165,19 @@ CANONICAL_SCHEMAS: dict[str, Any] = {
             "Manuscript citations matching cite_keys (filtered by optional manuscript_scope)",
         ],
     },
+    "claim_graph_json": {
+        "schema_version": CLAIM_GRAPH_SCHEMA_VERSION,
+        "top_level_keys": ["schema_version", "manuscript_id", "questions", "claims", "evidence", "edges"],
+        "edge_relations": ["supports", "contradicts", "qualifies", "requires_data", "derived_from"],
+        "rules": ["CGH-001", "CGH-002", "CGH-003", "CGH-004", "CGH-005"],
+    },
+    "review_ledger_json": {
+        "schema_version": LEDGER_SCHEMA_VERSION,
+        "default_path": DEFAULT_LEDGER_REL,
+        "allowed_agent_roles": sorted(ALLOWED_AGENT_ROLES),
+        "allowed_adjudication_decisions": sorted(ALLOWED_ADJUDICATION_DECISIONS),
+        "anchor_type": "TextQuoteSelector",
+    },
     "terminology_csv": {
         "headers": ["preferred_term", "forbidden_aliases", "note"],
         "accepted_alias_columns": ["forbidden_aliases", "forbidden_variants", "aliases"],
@@ -169,12 +208,12 @@ MCP_TOOLS: list[dict[str, Any]] = [
         "title": "Audit Word (.docx), LaTeX, or Markdown Manuscript",
         "description": (
             "Audit a Word (.docx), LaTeX (.tex), or Markdown (.md) academic manuscript (by file path or inline text) "
-            "against journal/thesis/ai_draft profiles, zero-CSV revision consistency (CON-001..003), "
-            "BibTeX keys, Claim-Evidence Provenance Ledger, optional L1 metrics.json or L2 data_claims.csv "
-            "(DAT-001..006), optional decoupled recman evidence_bridge.csv (BRG-001..004), terminology CSV, "
-            "and reading-note / 3-column citation_strength.csv epistemic alignment (CIT-005). "
-            "Supports focus='ai_risks' to fold low-value surface alerts and always reports verification_coverage. "
-            "Auto-discovers paperrigor.toml and relative companion files unless no_config=true. Runs 100% locally."
+            "against journal/thesis/ai_draft profiles, zero-CSV revision consistency (CON-001..004), "
+            "statistical consistency (STT-001..003), structured table-to-prose & cross-ref integrity (TBL-001..002), "
+            "BibTeX keys, Claim-Evidence Provenance Ledger, optional Claim Graph (CGH-001..005), optional L1 metrics.json "
+            "or L2 data_claims.csv (DAT-001..006), optional decoupled recman evidence_bridge.csv (BRG-001..004), "
+            "terminology CSV, and reading-note / 3-column citation_strength.csv epistemic alignment (CIT-005). "
+            "Supports focus='ai_risks' to fold low-value surface alerts and always reports verification_coverage. Runs 100% locally."
         ),
         "annotations": _annotations(read_only=True, open_world=False),
         "inputSchema": {
@@ -189,6 +228,8 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "bib_text": {"type": "string", "description": "Optional inline BibTeX text (used if bib_path is omitted)."},
                 "ledger_path": {"type": "string", "description": "Optional path to canonical evidence_ledger.csv."},
                 "ledger_text": {"type": "string", "description": "Optional inline canonical evidence_ledger.csv text."},
+                "claim_graph_path": {"type": "string", "description": "Optional path to pre-writing claim_graph.json (CGH-001..005)."},
+                "claim_graph_json": {"type": "object", "description": "Optional inline Claim Graph JSON object (CGH-001..005)."},
                 "metrics_path": {"type": "string", "description": "Optional path to minimal L1 metrics.json for zero-CSV pr:metric=KEY verification."},
                 "metrics_text": {"type": "string", "description": "Optional inline L1 metrics.json content."},
                 "data_claims_path": {"type": "string", "description": "Optional opt-in path to data_claims.csv for DAT-001..006 quantitative source verification."},
@@ -665,6 +706,133 @@ MCP_TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "audit_claim_graph",
+        "title": "Audit Pre-Writing Claim Graph (CGH-001..005) & Export Outline",
+        "description": (
+            "Deterministically audit a pre-writing Argument–Literature–Data Claim Graph (claim_graph.json) "
+            "against optional BibTeX, data_claims.csv, recman evidence_bridge.csv, and drafted manuscript "
+            "(CGH-001..005: unsupported claims, broken refs/anchors, epistemic overclaim with primary-data bypass, "
+            "unresolved contradictions, pending data gaps), and optionally render Markdown/Mermaid/citation_strength.csv. "
+            "Strictly read-only; runs 100% locally."
+        ),
+        "annotations": _annotations(read_only=True, open_world=False),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "graph_path": {"type": "string", "description": "Path to claim_graph.json."},
+                "graph_json": {"type": "object", "description": "Inline Claim Graph JSON object (used if graph_path is omitted)."},
+                "bib_path": {"type": "string", "description": "Optional path to .bib file for bib:<key> verification."},
+                "bib_text": {"type": "string", "description": "Optional inline BibTeX text."},
+                "data_claims_path": {"type": "string", "description": "Optional path to data_claims.csv for data:<id> verification."},
+                "recman_bridge_path": {"type": "string", "description": "Optional path to recman evidence_bridge.csv for recman:<id> verification."},
+                "manuscript_path": {"type": "string", "description": "Optional path to manuscript for verifying claim manuscript_anchor links."},
+                "manuscript_text": {"type": "string", "description": "Optional inline manuscript text."},
+                "workspace_root": {"type": "string", "description": "Workspace root for strictly confined file:<rel_path> verification."},
+                "export_format": {"type": "string", "enum": ["none", "markdown", "mermaid", "citation_strength"], "default": "none"},
+                "lang": {"type": "string", "enum": ["en", "zh"], "default": "en"},
+            },
+            "anyOf": [{"required": ["graph_path"]}, {"required": ["graph_json"]}],
+        },
+    },
+    {
+        "name": "scaffold_claim_graph",
+        "title": "Scaffold Pre-Writing Claim Graph from Reading Cards & Data",
+        "description": (
+            "Deterministically scaffold a starter claim_graph.json from existing reading cards, BibTeX entries, "
+            "data_claims.csv, recman evidence_bridge.csv, or manuscript headings without fabricating facts, "
+            "and optionally write it to disk (never overwriting unless overwrite=true). Runs 100% locally."
+        ),
+        "annotations": _annotations(read_only=False, destructive=False, idempotent=True, open_world=False),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "manuscript_id": {"type": "string", "default": "paper_draft"},
+                "questions": {"type": "array", "items": {"type": "string"}, "description": "Optional research questions (Q1..Qn)."},
+                "reading_notes_path": {"type": "string", "description": "Optional reading notes file/folder to convert into evidence nodes."},
+                "bib_path": {"type": "string", "description": "Optional .bib file."},
+                "data_claims_path": {"type": "string", "description": "Optional data_claims.csv."},
+                "recman_bridge_path": {"type": "string", "description": "Optional recman evidence_bridge.csv."},
+                "manuscript_path": {"type": "string", "description": "Optional manuscript for section hints."},
+                "output_path": {"type": "string", "description": "Optional path to save claim_graph.json."},
+                "overwrite": {"type": "boolean", "default": False, "description": "Allow overwriting existing output_path."},
+            },
+        },
+    },
+    {
+        "name": "audit_revision_closure",
+        "title": "Verify 3-Way Peer-Review & Advisor Revision Closure (REV-001..004)",
+        "description": (
+            "Cross-verify reviewer/advisor comments (.txt/.md/.docx) + point-by-point response letter + "
+            "v1 and v2 manuscripts to detect phantom edits, unchanged-v1 quotes, wording drift, missing responses, "
+            "unsubstantiated rebuttals, and newly introduced v2 regressions (REV-001..004). Strictly read-only; runs 100% locally."
+        ),
+        "annotations": _annotations(read_only=True, open_world=False),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "comments_path": {"type": "string", "description": "Path to reviewer/advisor comments (.txt, .md, or .docx)."},
+                "comments_text": {"type": "string", "description": "Inline reviewer/advisor comments text."},
+                "response_path": {"type": "string", "description": "Path to point-by-point response letter."},
+                "response_text": {"type": "string", "description": "Inline response letter text."},
+                "v1_path": {"type": "string", "description": "Path to prior v1 manuscript (.docx, .md, .tex)."},
+                "v1_text": {"type": "string", "description": "Inline v1 manuscript text."},
+                "v2_path": {"type": "string", "description": "Path to revised v2 manuscript (.docx, .md, .tex)."},
+                "v2_text": {"type": "string", "description": "Inline v2 manuscript text."},
+                "v1_format": {"type": "string", "enum": ["markdown", "latex"], "default": "markdown"},
+                "v2_format": {"type": "string", "enum": ["markdown", "latex"], "default": "markdown"},
+                "bib_path": {"type": "string", "description": "Optional shared .bib file for symmetric v1/v2 audit."},
+                "v1_bib_path": {"type": "string", "description": "Optional v1-specific .bib file."},
+                "v2_bib_path": {"type": "string", "description": "Optional v2-specific .bib file."},
+                "profile": {"type": "string", "enum": sorted(PROFILES.keys()), "default": "general"},
+                "round_id": {"type": "string", "default": "R1"},
+                "lang": {"type": "string", "enum": ["en", "zh"], "default": "en"},
+            },
+        },
+    },
+    {
+        "name": "collaborate_review_ledger",
+        "title": "Collaborate on Persistent Multi-Agent Review Ledger",
+        "description": (
+            "Manage the persistent edit-resilient multi-agent review ledger (.paperrigor/review_ledger.json): "
+            "sync deterministic audits with 4-tier TextQuoteAnchor re-anchoring and expiring composite-evidence waivers, "
+            "submit verified external agent findings (strict anti-hallucination Tier 1-3 quote gate & P0 isolation), "
+            "record human adjudications (waived/resolved/open), record closure rounds, or export role-partitioned "
+            "handoff packets with untrusted-data framing. Runs 100% locally."
+        ),
+        "annotations": _annotations(read_only=False, destructive=False, idempotent=False, open_world=False),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["sync", "status", "submit_agent_findings", "adjudicate", "handoff", "record_closure"],
+                    "description": "Ledger operation to perform.",
+                },
+                "ledger_path": {"type": "string", "default": DEFAULT_LEDGER_REL, "description": "Path to review_ledger.json."},
+                "manuscript_path": {"type": "string", "description": "Path to manuscript (for sync or submit_agent_findings)."},
+                "manuscript_text": {"type": "string", "description": "Inline manuscript text (for sync or submit_agent_findings)."},
+                "format": {"type": "string", "enum": ["markdown", "latex"], "default": "markdown"},
+                "profile": {"type": "string", "enum": sorted(PROFILES.keys()), "default": "general"},
+                "bib_path": {"type": "string", "description": "Optional .bib file."},
+                "claim_graph_path": {"type": "string", "description": "Optional claim_graph.json."},
+                "rev_id": {"type": "string", "default": ""},
+                "agent_findings": {"type": "array", "items": {"type": "object"}, "description": "List of agent findings for submit_agent_findings."},
+                "finding_id": {"type": "string", "description": "Target finding_id for adjudicate."},
+                "decision": {"type": "string", "enum": sorted(ALLOWED_ADJUDICATION_DECISIONS), "description": "Decision for adjudicate."},
+                "actor": {"type": "string", "default": "researcher"},
+                "rationale": {"type": "string", "default": ""},
+                "note": {"type": "string", "default": ""},
+                "promote_severity": {"type": "string", "enum": ["", "P0", "P1", "P2"], "default": ""},
+                "role": {"type": "string", "default": "all", "description": "Role filter for handoff."},
+                "include_resolved": {"type": "boolean", "default": False},
+                "round_id": {"type": "string", "default": "R1"},
+                "owner": {"type": "string", "default": ""},
+                "closure_summary": {"type": "object", "description": "Closure summary object for record_closure."},
+            },
+            "required": ["action"],
+        },
+    },
 ]
 
 
@@ -1003,6 +1171,16 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 else:
                     companion_warnings.append(f"Configured recman_root '{cfg.recman_root}' not found; skipped.")
 
+            cg_path: str | None = None
+            cg_data: dict[str, Any] | None = None
+            if args.get("claim_graph_path"):
+                cg_path = str(args["claim_graph_path"])
+                companions_resolved["claim_graph"] = cg_path
+            elif args.get("claim_graph_json"):
+                raw_cg = args["claim_graph_json"]
+                cg_data = json.loads(raw_cg) if isinstance(raw_cg, str) else raw_cg
+                companions_resolved["claim_graph"] = "<inline>"
+
             profile_name = args.get("profile") or cfg.profile or "general"
             report = audit_manuscript(
                 ms,
@@ -1030,6 +1208,8 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
                     if args.get("recman_bridge_max_age_hours") is not None
                     else None
                 ),
+                claim_graph_path=cg_path,
+                claim_graph_data=cg_data,
             )
             payload = report.to_dict()
             payload["config_used"] = str(cfg_path) if cfg_path else None
@@ -1813,6 +1993,251 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             diff_res["text_summary"] = render_diff_text(diff_res)
             return _tool_ok(diff_res)
 
+        if name == "audit_claim_graph":
+            gpath = args.get("graph_path")
+            gjson = args.get("graph_json")
+            if not gpath and gjson is None:
+                return _tool_err("Provide either 'graph_path' or 'graph_json'.")
+            if gpath:
+                gp = Path(str(gpath))
+                graph = load_claim_graph(gp)
+                ws_root = Path(str(args["workspace_root"])) if args.get("workspace_root") else gp.parent
+                tlabel = str(gp)
+            else:
+                graph = json.loads(gjson) if isinstance(gjson, str) else gjson
+                ws_root = Path(str(args["workspace_root"])) if args.get("workspace_root") else None
+                tlabel = "<inline_claim_graph.json>"
+            bib_entries = parse_bibtex_file(args["bib_path"]) if args.get("bib_path") else None
+            dc_rows = load_data_claims(args["data_claims_path"]) if args.get("data_claims_path") else None
+            brg_rows = None
+            if args.get("recman_bridge_path"):
+                brg_rows, _ = load_recman_bridge(args["recman_bridge_path"])
+            ms = parse_manuscript(args["manuscript_path"]) if args.get("manuscript_path") else None
+            rep = audit_claim_graph(
+                graph,
+                bib_entries=bib_entries,
+                data_claims=dc_rows,
+                bridge_rows=brg_rows,
+                manuscript=ms,
+                workspace_root=ws_root,
+                target_label=tlabel,
+            )
+            out_cg = rep.to_dict()
+            out_fmt = str(args.get("output_format") or "json").lower()
+            lang = str(args.get("lang") or "en")
+            if out_fmt == "markdown":
+                out_cg["rendered_outline"] = render_claim_graph_markdown(graph, rep, lang=lang)
+            elif out_fmt == "mermaid":
+                out_cg["rendered_mermaid"] = render_claim_graph_mermaid(graph)
+            elif out_fmt == "citation_strength":
+                out_cg["citation_strength_rows"] = export_citation_strength_rows(graph)
+            elif out_fmt in ("html", "sarif", "text"):
+                out_cg["rendered_report"] = render_report(rep, out_fmt)
+            return _tool_ok(out_cg)
+
+        if name == "scaffold_claim_graph":
+            cards = load_reading_cards(args["reading_notes_path"]) if args.get("reading_notes_path") else None
+            bib_entries = parse_bibtex_file(args["bib_path"]) if args.get("bib_path") else None
+            dc_rows = load_data_claims(args["data_claims_path"]) if args.get("data_claims_path") else None
+            brg_rows = None
+            if args.get("recman_bridge_path"):
+                brg_rows, _ = load_recman_bridge(args["recman_bridge_path"])
+            ms = parse_manuscript(args["manuscript_path"]) if args.get("manuscript_path") else None
+            graph = scaffold_claim_graph(
+                manuscript_id=str(args.get("manuscript_id") or "paper_draft"),
+                questions=args.get("questions") or None,
+                reading_cards=cards,
+                bib_entries=bib_entries,
+                data_claims=dc_rows,
+                bridge_rows=brg_rows,
+                manuscript=ms,
+            )
+            out_scaf: dict[str, Any] = {"claim_graph": graph}
+            if args.get("output_path"):
+                dest = Path(str(args["output_path"]))
+                if dest.exists() and not bool(args.get("overwrite", False)):
+                    return _tool_err(f"Refusing to overwrite '{dest}'. Pass overwrite=true to replace it.")
+                save_claim_graph(graph, dest)
+                out_scaf["written_path"] = str(dest)
+            return _tool_ok(out_scaf)
+
+        if name == "audit_revision_closure":
+            cpath = args.get("comments_path")
+            ctext = args.get("comments_text")
+            rpath = args.get("response_path")
+            rtext = args.get("response_text")
+            v1_path = args.get("v1_path")
+            v1_text = args.get("v1_text")
+            v2_path = args.get("v2_path")
+            v2_text = args.get("v2_text")
+            if not cpath and not ctext:
+                return _tool_err("Provide either 'comments_path' or 'comments_text'.")
+            if not rpath and not rtext:
+                return _tool_err("Provide either 'response_path' or 'response_text'.")
+            if not v1_path and not v1_text:
+                return _tool_err("Provide either 'v1_path' or 'v1_text'.")
+            if not v2_path and not v2_text:
+                return _tool_err("Provide either 'v2_path' or 'v2_text'.")
+
+            if cpath:
+                cp = Path(str(cpath))
+                if cp.suffix.lower() == ".docx":
+                    comments_obj, _, _ = parse_docx_advisor_comments(cp)
+                else:
+                    comments_obj = parse_reviewer_comments(cp.read_text(encoding="utf-8-sig"))
+            else:
+                comments_obj = parse_reviewer_comments(str(ctext))
+
+            resp_str = Path(str(rpath)).read_text(encoding="utf-8-sig") if rpath else str(rtext)
+            if v1_path:
+                v1_ms = parse_manuscript(v1_path)
+            else:
+                v1_fmt = str(args.get("v1_format") or "markdown").lower()
+                v1_ms = parse_latex_text(str(v1_text), "v1.tex") if v1_fmt == "latex" else parse_markdown_text(str(v1_text), "v1.md")
+            if v2_path:
+                v2_ms = parse_manuscript(v2_path)
+            else:
+                v2_fmt = str(args.get("v2_format") or "markdown").lower()
+                v2_ms = parse_latex_text(str(v2_text), "v2.tex") if v2_fmt == "latex" else parse_markdown_text(str(v2_text), "v2.md")
+
+            v1_aux: dict[str, Any] = {}
+            v2_aux: dict[str, Any] = {}
+            if args.get("bib_path"):
+                be = parse_bibtex_file(args["bib_path"])
+                v1_aux["bib_entries"] = be
+                v2_aux["bib_entries"] = be
+            if args.get("v1_bib_path"):
+                v1_aux["bib_entries"] = parse_bibtex_file(args["v1_bib_path"])
+            if args.get("v2_bib_path"):
+                v2_aux["bib_entries"] = parse_bibtex_file(args["v2_bib_path"])
+
+            res = verify_revision_closure(
+                comments_obj,
+                resp_str,
+                v1_ms,
+                v2_ms,
+                profile=str(args.get("profile") or "general"),
+                v1_aux=v1_aux or None,
+                v2_aux=v2_aux or None,
+                ledger=None,  # Strictly read-only MCP tool
+                round_id=str(args.get("round_id") or "R1"),
+                target_label=str(rpath or "<inline_response.md>"),
+            )
+            return _tool_ok(
+                {
+                    "round_id": res["round_id"],
+                    "summary": res["summary"],
+                    "comment_states": res["comment_states"],
+                    "regression_fingerprints": res["regression_fingerprints"],
+                    "report": res["report"].to_dict(),
+                    "markdown_summary": render_closure_markdown(res, lang=str(args.get("lang") or "en")),
+                }
+            )
+
+        if name == "collaborate_review_ledger":
+            action = str(args.get("action") or "").strip().lower()
+            raw_lpath = Path(str(args.get("ledger_path") or DEFAULT_LEDGER_REL))
+            ws_dir, lpath = infer_ledger_workspace(raw_lpath)
+
+            if action == "status":
+                ledger = load_review_ledger(ws_dir, lpath)
+                return _tool_ok({"ledger_path": str(lpath), "summary": summarize_ledger(ledger)})
+
+            if action == "handoff":
+                ledger = load_review_ledger(ws_dir, lpath)
+                pkt = export_handoff(
+                    ledger,
+                    role=str(args.get("role") or "all"),
+                    include_resolved=bool(args.get("include_resolved", False)),
+                )
+                return _tool_ok(pkt)
+
+            if action == "sync":
+                mpath = args.get("manuscript_path")
+                mtext = args.get("manuscript_text")
+                if not mpath and not mtext:
+                    return _tool_err("action='sync' requires 'manuscript_path' or 'manuscript_text'.")
+                if mpath:
+                    ms = parse_manuscript(mpath)
+                    ms_id = Path(str(mpath)).stem
+                else:
+                    fmt = str(args.get("format") or "markdown").lower()
+                    ms = parse_latex_text(str(mtext), "<inline.tex>") if fmt == "latex" else parse_markdown_text(str(mtext), "<inline.md>")
+                    ms_id = "inline_manuscript"
+                bib_entries = parse_bibtex_file(args["bib_path"]) if args.get("bib_path") else None
+                rep = audit_manuscript(
+                    ms,
+                    profile_name=str(args.get("profile") or "general"),
+                    bib_entries=bib_entries,
+                    claim_graph_path=str(args["claim_graph_path"]) if args.get("claim_graph_path") else None,
+                )
+                ledger = load_review_ledger(ws_dir, lpath, manuscript_id=ms_id)
+                sync_res = sync_ledger(ledger, rep, ms, rev_id=str(args.get("rev_id") or ""))
+                save_review_ledger(ledger, ws_dir, lpath)
+                return _tool_ok({"ledger_path": str(lpath), "sync": sync_res, "summary": summarize_ledger(ledger)})
+
+            if action == "submit_agent_findings":
+                mpath = args.get("manuscript_path")
+                mtext = args.get("manuscript_text")
+                if not mpath and not mtext:
+                    return _tool_err("action='submit_agent_findings' requires 'manuscript_path' or 'manuscript_text'.")
+                items = args.get("agent_findings")
+                if not isinstance(items, list):
+                    return _tool_err("action='submit_agent_findings' requires an 'agent_findings' list.")
+                if mpath:
+                    ms = parse_manuscript(mpath)
+                    ms_id = Path(str(mpath)).stem
+                else:
+                    fmt = str(args.get("format") or "markdown").lower()
+                    ms = parse_latex_text(str(mtext), "<inline.tex>") if fmt == "latex" else parse_markdown_text(str(mtext), "<inline.md>")
+                    ms_id = "inline_manuscript"
+                bib_entries = parse_bibtex_file(args["bib_path"]) if args.get("bib_path") else None
+                cg_obj = load_claim_graph(args["claim_graph_path"]) if args.get("claim_graph_path") else None
+                ledger = load_review_ledger(ws_dir, lpath, manuscript_id=ms_id)
+                sub_res = submit_agent_findings(
+                    ledger,
+                    items,
+                    ms,
+                    bib_keys=({e.key for e in bib_entries} if isinstance(bib_entries, list) else set(bib_entries.keys())) if bib_entries else None,
+                    claim_ids={str(c.get("id")) for c in (cg_obj.get("claims") or [])} if cg_obj else None,
+                )
+                save_review_ledger(ledger, ws_dir, lpath)
+                return _tool_ok({"ledger_path": str(lpath), **sub_res, "summary": summarize_ledger(ledger)})
+
+            if action == "adjudicate":
+                fid = str(args.get("finding_id") or "").strip()
+                dec = str(args.get("decision") or "").strip().lower()
+                if not fid or not dec:
+                    return _tool_err("action='adjudicate' requires 'finding_id' and 'decision'.")
+                ledger = load_review_ledger(ws_dir, lpath)
+                adj_res = adjudicate_finding(
+                    ledger,
+                    fid,
+                    dec,
+                    actor=str(args.get("actor") or "researcher"),
+                    rationale=str(args.get("rationale") or ""),
+                    note=str(args.get("note") or ""),
+                    promote_severity=str(args.get("promote_severity") or ""),
+                )
+                save_review_ledger(ledger, ws_dir, lpath)
+                return _tool_ok({"ledger_path": str(lpath), **adj_res})
+
+            if action == "record_closure":
+                csum = args.get("closure_summary")
+                if not isinstance(csum, dict):
+                    return _tool_err("action='record_closure' requires a 'closure_summary' object.")
+                ledger = load_review_ledger(ws_dir, lpath)
+                rec = record_closure_round_in_ledger(
+                    ledger,
+                    str(args.get("round_id") or "R1"),
+                    csum,
+                    owner=str(args.get("owner") or ""),
+                )
+                save_review_ledger(ledger, ws_dir, lpath)
+                return _tool_ok({"ledger_path": str(lpath), "recorded_round": rec, "summary": summarize_ledger(ledger)})
+
+            return _tool_err(f"Unknown collaborate_review_ledger action: {action}")
+
         return _tool_err(f"Unknown tool: {name}")
     except (ValueError, FileNotFoundError, IsADirectoryError, PermissionError, OSError, KeyError) as exc:
         return _tool_err(str(exc))
@@ -1932,11 +2357,12 @@ def handle_mcp_request(msg: dict[str, Any]) -> dict[str, Any] | None:
                 },
                 "serverInfo": {"name": "paperrigor", "version": __version__},
                 "instructions": (
-                    f"PaperRigor provides {len(MCP_TOOLS)} deterministic local-first tools for PDF/Zotero reading decoding "
-                    "and multi-paper literature synthesis, native Word (.docx)/LaTeX/Markdown manuscript & terminology auditing "
-                    "(with paperrigor.toml auto-discovery), cross-format v1-to-v2 draft comparison, opt-in quantitative "
-                    "verification (L0 audit-sheet, L1 metrics.json, L2 data_claims.csv), decoupled recman bridge checks, "
-                    "BibTeX hygiene, Word advisor comment & peer-review rebuttal scaffolding/checking, checklists, and workspace setup. "
+                    f"PaperRigor provides {len(MCP_TOOLS)} deterministic local-first tools across the full paper lifecycle: "
+                    "PDF/Zotero reading decoding & multi-paper synthesis, pre-writing Claim Graph scaffolding/auditing (CGH-001..005), "
+                    "Word (.docx)/LaTeX/Markdown manuscript, terminology, statistical & table consistency auditing (STT/TBL/CON-004), "
+                    "cross-format v1-to-v2 draft diffing, quantitative verification (L0/L1/L2), decoupled recman bridge checks, "
+                    "BibTeX hygiene, 3-way peer-review/advisor revision closure (REV-001..004), and persistent edit-resilient "
+                    "multi-agent review ledger collaboration. "
                     "Only `verify_bibtex_online` (openWorldHint=true) contacts external registries (Crossref/OpenAlex, DOIs only)."
                 ),
             }

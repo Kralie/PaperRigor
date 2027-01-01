@@ -228,11 +228,12 @@ def test_opt_in_backward_compatibility_and_disabled_rules(tmp_path: Path) -> Non
     assert not any(r.startswith("DAT-") for r in rep.executed_rules)
     assert not any(f.rule_id.startswith("DAT-") for f in rep.findings)
 
-    # Confirm catalog includes all 6 DAT rules plus v0.8.0 BIB-017/CON-001..003/BRG-001..004 (total 72)
+    # Confirm catalog includes all 6 DAT rules + v0.8.0 (72) + v0.10.0 CGH/STT/TBL/CON-004/REV (total 87)
     catalog_ids = {r["rule_id"] for r in get_all_rules_catalog()}
     assert {f"DAT-00{i}" for i in range(1, 7)}.issubset(catalog_ids)
-    assert {"BIB-017", "CON-001", "CON-002", "CON-003", "BRG-001", "BRG-002", "BRG-003", "BRG-004"}.issubset(catalog_ids)
-    assert len(catalog_ids) == 72
+    assert {"BIB-017", "CON-001", "CON-002", "CON-003", "CON-004", "BRG-001", "BRG-002", "BRG-003", "BRG-004"}.issubset(catalog_ids)
+    assert {"CGH-001", "STT-001", "TBL-001", "REV-001"}.issubset(catalog_ids)
+    assert len(catalog_ids) == 87
 
 
 def test_cli_data_subcommands_config_autodiscovery_and_mcp_parity(tmp_path: Path, capsys: Any) -> None:

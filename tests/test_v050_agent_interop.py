@@ -23,7 +23,7 @@ from paperrigor.registry import verify_bibtex_entries_online
 from paperrigor.rules import audit_manuscript, get_all_rules_catalog, run_terminology_audit_text
 
 
-EXPECTED_20_TOOLS = {
+EXPECTED_24_TOOLS = {
     "audit_manuscript",
     "audit_data_claims",
     "scaffold_data_claims",
@@ -44,17 +44,21 @@ EXPECTED_20_TOOLS = {
     "list_rules_and_profiles",
     "init_workspace",
     "get_agent_config",
+    "audit_claim_graph",
+    "scaffold_claim_graph",
+    "audit_revision_closure",
+    "collaborate_review_ledger",
 }
 
 
-def test_mcp_20_tools_annotations_and_open_world_boundary() -> None:
-    """All 20 MCP tools declare title + annotations, with openWorldHint=True ONLY on verify_bibtex_online."""
+def test_mcp_24_tools_annotations_and_open_world_boundary() -> None:
+    """All 24 MCP tools declare title + annotations, with openWorldHint=True ONLY on verify_bibtex_online."""
     resp = handle_mcp_request({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     assert resp is not None
     tools = resp["result"]["tools"]
     names = {t["name"] for t in tools}
-    assert names == EXPECTED_20_TOOLS
-    assert len(MCP_TOOLS) == 20
+    assert names == EXPECTED_24_TOOLS
+    assert len(MCP_TOOLS) == 24
 
     for tool in tools:
         assert tool.get("title"), f"Missing title on {tool['name']}"

@@ -25,6 +25,12 @@ from typing import Any
 from . import __version__
 from .bibtex import audit_bibtex, format_and_fix_bibtex, parse_bibtex_text
 from .bridge import audit_recman_bridge, parse_recman_bridge_text
+from .claim_graph import (
+    audit_claim_graph,
+    render_claim_graph_markdown,
+    render_claim_graph_mermaid,
+    scaffold_claim_graph,
+)
 from .config import PaperRigorConfig, normalize_focus
 from .data_claims import (
     audit_metrics_json,
@@ -54,6 +60,14 @@ from .rebuttal import (
     scaffold_response_letter,
 )
 from .reporters import render_html, render_markdown, render_sarif
+from .review_ledger import (
+    adjudicate_finding,
+    export_handoff,
+    new_review_ledger,
+    summarize_ledger,
+    sync_ledger,
+)
+from .revision_loop import render_closure_markdown, verify_revision_closure
 from .rules import audit_manuscript
 from .synthesis import synthesize_reading_cards
 
@@ -437,6 +451,15 @@ def handle_api_request(path: str, payload: dict[str, Any]) -> tuple[int, dict[st
             reading_notes_text = str(payload.get("reading_notes", "") or "")
             metrics_text = str(payload.get("metrics", "") or "")
             bridge_text = str(payload.get("recman_bridge", "") or "")
+            claim_graph_raw = payload.get("claim_graph")
+            claim_graph_data = None
+            if isinstance(claim_graph_raw, dict):
+                claim_graph_data = claim_graph_raw
+            elif isinstance(claim_graph_raw, str) and claim_graph_raw.strip():
+                try:
+                    claim_graph_data = json.loads(claim_graph_raw)
+                except json.JSONDecodeError as exc:
+                    return HTTPStatus.BAD_REQUEST, {"error": f"Invalid claim_graph JSON: {exc}"}
 
             bib_entries = parse_bibtex_text(bib_text, filename="references.bib") if bib_text.strip() else None
             cfg = PaperRigorConfig(profile=profile)
@@ -448,6 +471,7 @@ def handle_api_request(path: str, payload: dict[str, Any]) -> tuple[int, dict[st
                 focus=focus,
                 metrics_text=metrics_text if metrics_text.strip() else None,
                 recman_bridge_text=bridge_text if bridge_text.strip() else None,
+                claim_graph_data=claim_graph_data,
             )
 
             if ledger_text.strip():
@@ -584,6 +608,156 @@ def handle_api_request(path: str, payload: dict[str, Any]) -> tuple[int, dict[st
                 revised_manuscript=ms,
             )
             return HTTPStatus.OK, {"report": report.to_dict()}
+
+        if path == "/api/claim-graph/scaffold":
+            notes_txt = str(payload.get("reading_notes", "") or "")
+            cards = load_reading_cards_from_text(notes_txt, source_file="reading_notes.md") if notes_txt.strip() else None
+            bib_txt = str(payload.get("bib", "") or "")
+            bib_entries = parse_bibtex_text(bib_txt, filename="references.bib") if bib_txt.strip() else None
+            ms, _, _ = _parse_payload_manuscript(payload)
+            questions = payload.get("questions") if isinstance(payload.get("questions"), list) else None
+            graph = scaffold_claim_graph(
+                manuscript_id=str(payload.get("manuscript_id") or "paper_draft"),
+                questions=[str(q) for q in questions] if questions else None,
+                reading_cards=cards,
+                bib_entries=bib_entries,
+                manuscript=ms,
+            )
+            return HTTPStatus.OK, {
+                "claim_graph": graph,
+                "mermaid": render_claim_graph_mermaid(graph),
+            }
+
+        if path == "/api/claim-graph/check":
+            raw_cg = payload.get("claim_graph")
+            if isinstance(raw_cg, str) and raw_cg.strip():
+                try:
+                    graph = json.loads(raw_cg)
+                except json.JSONDecodeError as exc:
+                    return HTTPStatus.BAD_REQUEST, {"error": f"Invalid claim_graph JSON: {exc}"}
+            elif isinstance(raw_cg, dict):
+                graph = raw_cg
+            else:
+                return HTTPStatus.BAD_REQUEST, {"error": "Provide 'claim_graph' JSON object or string."}
+            bib_txt = str(payload.get("bib", "") or "")
+            bib_entries = parse_bibtex_text(bib_txt, filename="references.bib") if bib_txt.strip() else None
+            ms, _, _ = _parse_payload_manuscript(payload)
+            lang = str(payload.get("lang") or "en")
+            rep = audit_claim_graph(
+                graph,
+                bib_entries=bib_entries,
+                manuscript=ms,
+                workspace_root=None,
+                target_label="claim_graph.json",
+            )
+            return HTTPStatus.OK, {
+                "report": rep.to_dict(),
+                "outline_markdown": render_claim_graph_markdown(graph, rep, lang=lang),
+                "mermaid": render_claim_graph_mermaid(graph),
+            }
+
+        if path == "/api/closure/check":
+            response_text = str(payload.get("response", ""))
+            if not response_text.strip():
+                return HTTPStatus.BAD_REQUEST, {"error": "Response letter text is required."}
+            if payload.get("comments_docx_b64"):
+                fname = str(payload.get("comments_filename") or "advisor_draft.docx")
+                raw = _decode_base64_file(str(payload["comments_docx_b64"]), fname)
+                comments_obj, _, _ = parse_docx_advisor_comments(raw, filename=fname)
+            else:
+                ctext = str(payload.get("comments", "") or "")
+                if not ctext.strip():
+                    return HTTPStatus.BAD_REQUEST, {"error": "Provide reviewer comments text or a commented Word (.docx) file."}
+                comments_obj = parse_reviewer_comments(ctext)
+            v1_payload = dict(payload)
+            if not v1_payload.get("v1_text") and v1_payload.get("v1"):
+                v1_payload["v1_text"] = v1_payload["v1"]
+            if not v1_payload.get("v2_text") and v1_payload.get("v2"):
+                v1_payload["v2_text"] = v1_payload["v2"]
+            v1_ms, _, _ = _parse_payload_manuscript(
+                v1_payload,
+                text_key="v1_text",
+                docx_key="v1_docx_b64",
+                fmt_key="v1_format",
+                name_key="v1_filename",
+            )
+            v2_ms, _, _ = _parse_payload_manuscript(
+                v1_payload,
+                text_key="v2_text",
+                docx_key="v2_docx_b64",
+                fmt_key="v2_format",
+                name_key="v2_filename",
+            )
+            if v1_ms is None or v2_ms is None:
+                return HTTPStatus.BAD_REQUEST, {"error": "Provide both v1 and v2 manuscripts for 3-way closure verification."}
+            bib_txt = str(payload.get("bib", "") or "")
+            aux = {"bib_entries": parse_bibtex_text(bib_txt, filename="references.bib")} if bib_txt.strip() else None
+            res = verify_revision_closure(
+                comments_obj,
+                response_text,
+                v1_ms,
+                v2_ms,
+                profile=str(payload.get("profile") or "general"),
+                v1_aux=aux,
+                v2_aux=aux,
+                round_id=str(payload.get("round_id") or "R1"),
+                target_label="response_to_reviewers.md",
+            )
+            return HTTPStatus.OK, {
+                "round_id": res["round_id"],
+                "summary": res["summary"],
+                "comment_states": res["comment_states"],
+                "regression_fingerprints": res["regression_fingerprints"],
+                "report": res["report"].to_dict(),
+                "markdown_summary": render_closure_markdown(res, lang=str(payload.get("lang") or "en")),
+            }
+
+        if path in ("/api/ledger/sync", "/api/ledger/status", "/api/ledger/adjudicate", "/api/ledger/handoff"):
+            raw_led = payload.get("ledger")
+            if isinstance(raw_led, str) and raw_led.strip():
+                try:
+                    ledger_obj = json.loads(raw_led)
+                except json.JSONDecodeError as exc:
+                    return HTTPStatus.BAD_REQUEST, {"error": f"Invalid ledger JSON: {exc}"}
+            elif isinstance(raw_led, dict):
+                ledger_obj = raw_led
+            else:
+                ledger_obj = new_review_ledger(str(payload.get("manuscript_id") or "paper_draft"))
+
+            if path == "/api/ledger/status":
+                return HTTPStatus.OK, {"summary": summarize_ledger(ledger_obj)}
+
+            if path == "/api/ledger/handoff":
+                pkt = export_handoff(
+                    ledger_obj,
+                    role=str(payload.get("role") or "all"),
+                    include_resolved=bool(payload.get("include_resolved", False)),
+                )
+                return HTTPStatus.OK, pkt
+
+            if path == "/api/ledger/adjudicate":
+                fid = str(payload.get("finding_id") or "").strip()
+                dec = str(payload.get("decision") or "").strip().lower()
+                if not fid or not dec:
+                    return HTTPStatus.BAD_REQUEST, {"error": "Provide 'finding_id' and 'decision'."}
+                adj = adjudicate_finding(
+                    ledger_obj,
+                    fid,
+                    dec,
+                    actor=str(payload.get("actor") or "researcher"),
+                    rationale=str(payload.get("rationale") or ""),
+                    note=str(payload.get("note") or ""),
+                    promote_severity=str(payload.get("promote_severity") or ""),
+                )
+                return HTTPStatus.OK, {"result": adj, "ledger": ledger_obj, "summary": summarize_ledger(ledger_obj)}
+
+            # /api/ledger/sync
+            ms, _, _ = _parse_payload_manuscript(payload)
+            if ms is None:
+                return HTTPStatus.BAD_REQUEST, {"error": "Manuscript text or .docx file is required for ledger sync."}
+            rep = audit_manuscript(ms, profile_name=str(payload.get("profile") or "general"))
+            sync_res = sync_ledger(ledger_obj, rep, ms, rev_id=str(payload.get("rev_id") or ""))
+            return HTTPStatus.OK, {"sync": sync_res, "ledger": ledger_obj, "summary": summarize_ledger(ledger_obj)}
 
         return HTTPStatus.NOT_FOUND, {"error": f"Unknown API endpoint: {path}"}
     except ValueError as exc:
@@ -1014,6 +1188,11 @@ WORKBENCH_HTML = r"""<!DOCTYPE html>
               <button class="btn btn-sm" onclick="pickTextInto('draft-ledger', '.csv')">Load .csv…</button>
             </div>
             <textarea id="draft-ledger" style="min-height:70px" placeholder="Optional evidence_ledger.csv..."></textarea>
+            <div class="label-row" style="margin-top:8px">
+              <label for="draft-claim-graph">Pre-Writing Claim Graph JSON (CGH-001..005)</label>
+              <button class="btn btn-sm" onclick="pickTextInto('draft-claim-graph', '.json')">Load .json…</button>
+            </div>
+            <textarea id="draft-claim-graph" style="min-height:70px" placeholder="Optional claim_graph.json..."></textarea>
           </div>
         </details>
         <div id="draft-error"></div>
@@ -1146,7 +1325,12 @@ WORKBENCH_HTML = r"""<!DOCTYPE html>
               <span class="muted" id="reb-ms-status"></span>
             </div>
             <input type="file" id="file-reb-ms" class="hidden-input" accept=".docx,.md,.tex,.txt">
-            <textarea id="reb-ms" style="min-height:90px" placeholder="Optional: paste revised manuscript text to verify Line X references in your response letter..."></textarea>
+            <textarea id="reb-ms" style="min-height:90px" placeholder="Optional: paste revised (v2) manuscript text to verify Line X references (REB-005) or 3-way closure (REV-001..004)..."></textarea>
+            <div class="label-row" style="margin-top:8px">
+              <label for="reb-v1">Optional: Prior (v1) Manuscript Text (for 3-Way Closure REV-001..004)</label>
+              <button class="btn btn-sm" onclick="pickTextInto('reb-v1', '.md,.tex,.txt')">Load v1…</button>
+            </div>
+            <textarea id="reb-v1" style="min-height:75px" placeholder="Optional: paste prior v1 draft text to verify real v1 -> v2 changes and catch phantom edits or v2 regressions..."></textarea>
           </div>
         </details>
 
@@ -1175,6 +1359,7 @@ WORKBENCH_HTML = r"""<!DOCTYPE html>
         <textarea id="reb-response" style="min-height:240px;margin-top:8px" placeholder="Generated response letter appears here. Edit your replies, then click Audit Response below..."></textarea>
         <div class="row">
           <button class="btn btn-primary" data-i18n="btnCheckReb" onclick="checkRebuttal()">Audit Completeness, Tone &amp; Line Bounds</button>
+          <button class="btn btn-soft" onclick="checkRevisionClosure()">Verify 3-Way Closure (v1 → v2)</button>
         </div>
         <div id="reb-audit-out" style="margin-top:12px"></div>
       </div>
@@ -1779,6 +1964,7 @@ async function runDraftCheck() {
     metrics: document.getElementById("draft-metrics").value,
     recman_bridge: document.getElementById("draft-bridge").value,
     ledger: document.getElementById("draft-ledger").value,
+    claim_graph: (document.getElementById("draft-claim-graph") ? document.getElementById("draft-claim-graph").value : ""),
   };
   if (DRAFT_DOCX) {
     payload.manuscript_docx_b64 = DRAFT_DOCX.b64;
@@ -1839,6 +2025,7 @@ async function runDraftCheck() {
         <div class="finding ${esc(f.severity)}">
           <div class="finding-head">
             <span class="pill ${esc(f.severity)}">${esc(f.severity)}</span>
+            <span class="pill NEUTRAL">${esc(f.origin === "agent" ? "AI Agent" : "Deterministic")}</span>
             <span>${esc(f.rule_id)}</span>
             <span class="muted">${esc(f.category)} · ${esc(f.file)}:${f.line}</span>
           </div>
@@ -2111,6 +2298,77 @@ async function checkRebuttal() {
           ${f.suggestion ? `<div class="suggestion">${esc(f.suggestion)}</div>` : ""}
         </div>`).join("");
     }
+  } catch (e) {
+    outEl.innerHTML = `<div class="error-banner">${esc(e.message)}</div>`;
+  }
+}
+
+function closureStatusClass(vs) {
+  if (["verified_exact", "verified_section_changed", "verified_substantiated_rebuttal", "verified_closed"].includes(vs)) return "ok";
+  if (["abstained_non_textual", "abstained_no_quote_provided", "abstained_manual_check"].includes(vs)) return "P2";
+  if (vs === "missing" || vs === "failed_phantom_edit" || vs === "failed_unchanged_section" || vs === "failed_no_v2_change") return "P0";
+  return "P1";
+}
+async function checkRevisionClosure() {
+  const outEl = document.getElementById("reb-audit-out");
+  outEl.innerHTML = "";
+  const v1Text = (document.getElementById("reb-v1") ? document.getElementById("reb-v1").value : "") || "";
+  const v2Text = document.getElementById("reb-ms").value || "";
+  const payload = {
+    response: document.getElementById("reb-response").value,
+    comments: REB_DOCX ? "" : document.getElementById("reb-comments").value,
+    v1_text: v1Text,
+    lang: LANG,
+  };
+  if (REB_DOCX) { payload.comments_docx_b64 = REB_DOCX.b64; payload.comments_filename = REB_DOCX.filename; }
+  if (REB_MS_DOCX) { payload.v2_docx_b64 = REB_MS_DOCX.b64; payload.v2_filename = REB_MS_DOCX.filename; }
+  else { payload.v2_text = v2Text; }
+  try {
+    const data = await apiPost("/api/closure/check", payload);
+    const states = data.comment_states || [];
+    const findings = (data.report && data.report.findings) || [];
+    let html = "";
+    if (states.length) {
+      html += `<div class="table-wrap"><table>
+        <thead><tr><th>Comment</th><th>Status</th><th>Action</th><th>v2 Anchors</th><th>Notes</th></tr></thead>
+        <tbody>${states.map(st => {
+          const vs = st.verification_status || "unclosed";
+          const pillCls = closureStatusClass(vs);
+          const anchors = (st.matched_v2_anchors || []).length;
+          const issues = (st.issues || []).join("; ");
+          return `
+          <tr>
+            <td><code>${esc(st.comment_id)}</code></td>
+            <td><span class="pill ${pillCls}">${esc(vs)}</span></td>
+            <td>${esc(st.action_claimed || "")}</td>
+            <td>${anchors}</td>
+            <td class="muted">${esc(issues || (pillCls === "ok" ? "Verified" : pillCls === "P2" ? "Manual check required" : "Not verified"))}</td>
+          </tr>`;
+        }).join("")}
+        </tbody>
+      </table></div>`;
+    }
+    if (!findings.length) {
+      const summary = data.summary || {};
+      if (summary.total_comments > 0 && summary.verified_closed === summary.total_comments && !summary.abstained_manual_check && !summary.unclosed_or_flagged) {
+        html += `<div class="finding" style="margin-top:10px;border-left-color:var(--ok);background:var(--ok-bg)"><strong>3-way revision closure verified (zero REV-001..004 issues).</strong></div>`;
+      } else {
+        html += `<div class="finding P2" style="margin-top:10px"><strong>No automated REV-001..004 issues. Closure not fully verified; manual check required.</strong></div>`;
+      }
+    } else {
+      html += findings.map(f => `
+        <div class="finding ${esc(f.severity)}" style="margin-top:10px">
+          <div class="finding-head">
+            <span class="pill ${esc(f.severity)}">${esc(f.severity)}</span>
+            <span class="pill NEUTRAL">Deterministic</span>
+            <span>${esc(f.rule_id)}</span>
+            <span class="muted">Line ${f.line}</span>
+          </div>
+          <div style="margin-top:4px">${esc(f.message)}</div>
+          ${f.suggestion ? `<div class="suggestion">${esc(f.suggestion)}</div>` : ""}
+        </div>`).join("");
+    }
+    outEl.innerHTML = html;
   } catch (e) {
     outEl.innerHTML = `<div class="error-banner">${esc(e.message)}</div>`;
   }

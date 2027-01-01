@@ -49,7 +49,28 @@ from .rebuttal import (
     parse_reviewer_comments,
     scaffold_response_letter,
 )
+from .claim_graph import (
+    audit_claim_graph,
+    export_citation_strength_rows,
+    load_claim_graph,
+    render_claim_graph_markdown,
+    render_claim_graph_mermaid,
+    save_claim_graph,
+    scaffold_claim_graph,
+)
 from .reporters import render_report
+from .review_ledger import (
+    DEFAULT_LEDGER_REL,
+    adjudicate_finding,
+    export_handoff,
+    infer_ledger_workspace,
+    load_review_ledger,
+    save_review_ledger,
+    submit_agent_findings,
+    summarize_ledger,
+    sync_ledger,
+)
+from .revision_loop import render_closure_markdown, verify_revision_closure
 from .rules import EXTRA_RULES_CATALOG, REGISTRY, audit_manuscript, get_all_rules_catalog
 from .scaffold import init_workspace
 from .synthesis import synthesize_reading_cards
@@ -299,6 +320,10 @@ def _cmd_check(args: argparse.Namespace) -> int:
         recman_root_path,
     ) = _resolve_optional_companion_files(args, cfg, cfg_path, ms_path.parent)
 
+    claim_graph_path: str | None = None
+    if getattr(args, "claim_graph", None):
+        claim_graph_path = str(_require_file(args.claim_graph, "Claim graph"))
+
     report = audit_manuscript(
         ms,
         profile_name=profile_name,
@@ -314,6 +339,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
         recman_root=recman_root_path,
         recman_bridge_scope=getattr(args, "bridge_scope", None),
         recman_bridge_max_age_hours=getattr(args, "bridge_max_age_hours", None),
+        claim_graph_path=claim_graph_path,
     )
     rendered = render_report(report, args.format)
     _emit_output(rendered, args.output)
@@ -1094,12 +1120,239 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_claim_graph(args: argparse.Namespace) -> int:
+    subcmd = getattr(args, "cg_command", None)
+    if subcmd == "scaffold":
+        cards = load_reading_cards(args.cards) if getattr(args, "cards", None) else None
+        bib_entries = parse_bibtex_file(_require_file(args.bib, "BibTeX")) if getattr(args, "bib", None) else None
+        dc_rows = load_data_claims(_require_file(args.data_claims, "Data claims")) if getattr(args, "data_claims", None) else None
+        brg_rows = None
+        if getattr(args, "recman_bridge", None):
+            brg_rows, _ = load_recman_bridge(_require_file(args.recman_bridge, "recman bridge"))
+        ms = parse_manuscript(_require_file(args.manuscript, "Manuscript")) if getattr(args, "manuscript", None) else None
+        graph = scaffold_claim_graph(
+            manuscript_id=args.manuscript_id or (Path(args.manuscript).stem if getattr(args, "manuscript", None) else "paper_draft"),
+            questions=args.question or None,
+            reading_cards=cards,
+            bib_entries=bib_entries,
+            data_claims=dc_rows,
+            bridge_rows=brg_rows,
+            manuscript=ms,
+        )
+        if args.output:
+            dest = save_claim_graph(graph, args.output)
+            print(f"Wrote claim graph to {dest}", file=sys.stderr)
+        else:
+            _emit_output(json.dumps(graph, indent=2, ensure_ascii=False) + "\n", None)
+        return 0
+
+    if subcmd == "check":
+        gpath = _require_file(args.graph, "Claim graph")
+        graph = load_claim_graph(gpath)
+        bib_entries = parse_bibtex_file(_require_file(args.bib, "BibTeX")) if getattr(args, "bib", None) else None
+        dc_rows = load_data_claims(_require_file(args.data_claims, "Data claims")) if getattr(args, "data_claims", None) else None
+        brg_rows = None
+        if getattr(args, "recman_bridge", None):
+            brg_rows, _ = load_recman_bridge(_require_file(args.recman_bridge, "recman bridge"))
+        ms = parse_manuscript(_require_file(args.manuscript, "Manuscript")) if getattr(args, "manuscript", None) else None
+        ws_root = Path(args.workspace_root) if getattr(args, "workspace_root", None) else gpath.parent
+        report = audit_claim_graph(
+            graph,
+            bib_entries=bib_entries,
+            data_claims=dc_rows,
+            bridge_rows=brg_rows,
+            manuscript=ms,
+            workspace_root=ws_root,
+            target_label=str(gpath),
+        )
+        _emit_output(render_report(report, args.format), args.output)
+        return 1 if report.exceeds_threshold(normalize_fail_on(args.fail_on)) else 0
+
+    if subcmd == "export":
+        gpath = _require_file(args.graph, "Claim graph")
+        graph = load_claim_graph(gpath)
+        fmt = args.format
+        if fmt == "markdown":
+            rep = audit_claim_graph(graph, workspace_root=gpath.parent, target_label=str(gpath))
+            content = render_claim_graph_markdown(graph, rep, lang=args.lang)
+        elif fmt == "mermaid":
+            content = render_claim_graph_mermaid(graph)
+        elif fmt == "citation-strength":
+            import csv as _csv
+            import io as _io
+
+            rows = export_citation_strength_rows(graph)
+            buf = _io.StringIO()
+            w = _csv.DictWriter(buf, fieldnames=["citekey", "source_epistemic_level", "notes"])
+            w.writeheader()
+            w.writerows(rows)
+            content = buf.getvalue()
+        else:
+            content = json.dumps(graph, indent=2, ensure_ascii=False) + "\n"
+        _emit_output(content, args.output)
+        return 0
+
+    raise ValueError("Specify a claim-graph subcommand: scaffold, check, or export.")
+
+
+def _cmd_closure(args: argparse.Namespace) -> int:
+    cpath = _require_file(args.comments, "Comments")
+    rpath = _require_file(args.response, "Response letter")
+    v1_path = _require_file(args.v1, "v1 manuscript")
+    v2_path = _require_file(args.v2, "v2 manuscript")
+
+    if cpath.suffix.lower() == ".docx":
+        comments_obj, _, _ = parse_docx_advisor_comments(cpath)
+    else:
+        comments_obj = parse_reviewer_comments(_read_text_safe(cpath))
+
+    resp_txt = _read_text_safe(rpath)
+    v1_ms = parse_manuscript(v1_path)
+    v2_ms = parse_manuscript(v2_path)
+
+    v1_aux: dict[str, object] = {}
+    v2_aux: dict[str, object] = {}
+    if getattr(args, "bib", None):
+        be = parse_bibtex_file(_require_file(args.bib, "BibTeX"))
+        v1_aux["bib_entries"] = be
+        v2_aux["bib_entries"] = be
+    if getattr(args, "v1_bib", None):
+        v1_aux["bib_entries"] = parse_bibtex_file(_require_file(args.v1_bib, "v1 BibTeX"))
+    if getattr(args, "v2_bib", None):
+        v2_aux["bib_entries"] = parse_bibtex_file(_require_file(args.v2_bib, "v2 BibTeX"))
+
+    ledger_obj = None
+    ledger_ws: Path | None = None
+    ledger_path = Path(args.ledger) if getattr(args, "ledger", None) else None
+    if ledger_path is not None:
+        ledger_ws, ledger_path = infer_ledger_workspace(ledger_path)
+        ledger_obj = load_review_ledger(ledger_ws, ledger_path, manuscript_id=v2_path.stem)
+
+    res = verify_revision_closure(
+        comments_obj,
+        resp_txt,
+        v1_ms,
+        v2_ms,
+        profile=args.profile or "general",
+        v1_aux=v1_aux or None,
+        v2_aux=v2_aux or None,
+        ledger=ledger_obj,
+        round_id=args.round_id or "R1",
+        owner=args.owner or "",
+        target_label=str(rpath),
+    )
+    if ledger_path is not None and ledger_ws is not None and ledger_obj is not None:
+        save_review_ledger(ledger_obj, ledger_ws, ledger_path)
+
+    report = res["report"]
+    if args.format == "json":
+        payload = {
+            "round_id": res["round_id"],
+            "summary": res["summary"],
+            "comment_states": res["comment_states"],
+            "regression_fingerprints": res["regression_fingerprints"],
+            "report": report.to_dict(),
+        }
+        _emit_output(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", args.output)
+    else:
+        _emit_output(render_closure_markdown(res, lang=args.lang), args.output)
+    return 1 if report.exceeds_threshold(normalize_fail_on(args.fail_on)) else 0
+
+
+def _cmd_ledger(args: argparse.Namespace) -> int:
+    subcmd = getattr(args, "ledger_command", None)
+    raw_lpath = Path(args.ledger) if getattr(args, "ledger", None) else Path(DEFAULT_LEDGER_REL)
+    ws_dir, lpath = infer_ledger_workspace(raw_lpath)
+
+    if subcmd == "sync":
+        mpath = _require_file(args.manuscript, "Manuscript")
+        ms = parse_manuscript(mpath)
+        bib_entries = parse_bibtex_file(_require_file(args.bib, "BibTeX")) if getattr(args, "bib", None) else None
+        cg_path = str(_require_file(args.claim_graph, "Claim graph")) if getattr(args, "claim_graph", None) else None
+        dc_path = str(_require_file(args.data_claims, "Data claims")) if getattr(args, "data_claims", None) else None
+        brg_path = str(_require_file(args.recman_bridge, "recman bridge")) if getattr(args, "recman_bridge", None) else None
+        rep = audit_manuscript(
+            ms,
+            profile_name=args.profile or "general",
+            bib_entries=bib_entries,
+            data_claims_path=dc_path,
+            recman_bridge_path=brg_path,
+            claim_graph_path=cg_path,
+        )
+        ledger = load_review_ledger(ws_dir, lpath, manuscript_id=mpath.stem)
+        sync_res = sync_ledger(ledger, rep, ms, rev_id=args.rev or "")
+        save_review_ledger(ledger, ws_dir, lpath)
+        _emit_output(json.dumps({"ledger_path": str(lpath), "sync": sync_res, "summary": summarize_ledger(ledger)}, indent=2, ensure_ascii=False) + "\n", args.output)
+        return 0
+
+    if subcmd == "status":
+        ledger = load_review_ledger(ws_dir, lpath)
+        sm = summarize_ledger(ledger)
+        if args.format == "json":
+            _emit_output(json.dumps(sm, indent=2, ensure_ascii=False) + "\n", args.output)
+        else:
+            lines = [
+                f"PaperRigor Review Ledger: {lpath}",
+                f"Manuscript: {sm['manuscript_id']} | Revisions: {sm['revisions_tracked']} | Closure Rounds: {sm['revision_rounds_tracked']}",
+                f"Total Entries: {sm['total_entries']} | Open by Severity: P0={sm['open_by_severity']['P0']} P1={sm['open_by_severity']['P1']} P2={sm['open_by_severity']['P2']}",
+                f"By Status: {sm['by_status']} | By Origin: {sm['by_origin']}",
+            ]
+            _emit_output("\n".join(lines) + "\n", args.output)
+        return 0
+
+    if subcmd == "adjudicate":
+        ledger = load_review_ledger(ws_dir, lpath)
+        res = adjudicate_finding(
+            ledger,
+            args.finding_id,
+            args.decision,
+            actor=args.actor or "researcher",
+            rationale=args.rationale or "",
+            note=args.note or "",
+            promote_severity=args.promote_severity or "",
+        )
+        save_review_ledger(ledger, ws_dir, lpath)
+        _emit_output(json.dumps(res, indent=2, ensure_ascii=False) + "\n", args.output)
+        return 0
+
+    if subcmd == "handoff":
+        ledger = load_review_ledger(ws_dir, lpath)
+        pkt = export_handoff(ledger, role=args.role or "all", include_resolved=bool(args.include_resolved))
+        _emit_output(json.dumps(pkt, indent=2, ensure_ascii=False) + "\n", args.output)
+        return 0
+
+    if subcmd == "submit-agent":
+        fpath = _require_file(args.findings_json, "Agent findings JSON")
+        mpath = _require_file(args.manuscript, "Manuscript")
+        ms = parse_manuscript(mpath)
+        raw_items = json.loads(_read_text_safe(fpath))
+        if isinstance(raw_items, dict) and "findings" in raw_items:
+            raw_items = raw_items["findings"]
+        if not isinstance(raw_items, list):
+            raise ValueError("Agent findings JSON must be a list or an object with a 'findings' list.")
+        bib_entries = parse_bibtex_file(_require_file(args.bib, "BibTeX")) if getattr(args, "bib", None) else None
+        cg_obj = load_claim_graph(_require_file(args.claim_graph, "Claim graph")) if getattr(args, "claim_graph", None) else None
+        ledger = load_review_ledger(ws_dir, lpath, manuscript_id=mpath.stem)
+        sub_res = submit_agent_findings(
+            ledger,
+            raw_items,
+            ms,
+            bib_keys=({e.key for e in bib_entries} if isinstance(bib_entries, list) else set(bib_entries.keys())) if bib_entries else None,
+            claim_ids={str(c.get("id")) for c in (cg_obj.get("claims") or [])} if cg_obj else None,
+        )
+        save_review_ledger(ledger, ws_dir, lpath)
+        _emit_output(json.dumps(sub_res, indent=2, ensure_ascii=False) + "\n", args.output)
+        return 0
+
+    raise ValueError("Specify a ledger subcommand: sync, status, adjudicate, handoff, or submit-agent.")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="paperrigor",
         description=(
-            "PaperRigor — Local-first, agent-native bilingual (EN/ZH) reading-to-writing "
-            "scientific rigor, provenance, BibTeX, revision consistency, rebuttal, and MCP workbench."
+            "PaperRigor — Local-first, agent-native bilingual (EN/ZH) full-lifecycle scientific "
+            "evidence, rigor, statistical/table, revision closure, and multi-agent review workbench."
         ),
     )
     parser.add_argument("--version", action="version", version=f"paperrigor {__version__}")
@@ -1110,6 +1363,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_check.add_argument("manuscript", help="Path to main .docx, .tex, or .md manuscript file.")
     p_check.add_argument("--bib", help="Optional path to .bib bibliography file for cross-checking.")
     p_check.add_argument("--ledger", help="Optional path to Claim-Evidence Provenance Ledger CSV.")
+    p_check.add_argument("--claim-graph", help="Optional path to pre-writing claim_graph.json (CGH-001..005).")
     p_check.add_argument(
         "--metrics",
         help="Optional path to minimal L1 metrics.json for zero-CSV pr:metric=KEY verification.",
@@ -1532,6 +1786,119 @@ def build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--port", type=int, default=8765, help="Port number (default: 8765).")
     p_serve.add_argument("--no-open", action="store_true", help="Do not open browser automatically.")
     p_serve.set_defaults(func=_cmd_serve)
+
+    # claim-graph (pre-writing Argument-Literature-Data evidence chain, CGH-001..005)
+    p_cg = sub.add_parser(
+        "claim-graph",
+        help="Scaffold, audit (CGH-001..005), or export a pre-writing Argument-Literature-Data Claim Graph.",
+    )
+    p_cg.set_defaults(func=_cmd_claim_graph, cg_command=None)
+    cg_sub = p_cg.add_subparsers(dest="cg_command")
+
+    p_cg_scaf = cg_sub.add_parser("scaffold", help="Build a starter claim_graph.json from reading cards, BibTeX, data_claims, or bridge.")
+    p_cg_scaf.add_argument("--manuscript-id", help="Logical manuscript identifier.")
+    p_cg_scaf.add_argument("--question", action="append", default=[], help="Research question (repeatable).")
+    p_cg_scaf.add_argument("--cards", help="Optional reading notes file or directory.")
+    p_cg_scaf.add_argument("--bib", help="Optional .bib bibliography file.")
+    p_cg_scaf.add_argument("--data-claims", help="Optional data_claims.csv file.")
+    p_cg_scaf.add_argument("--recman-bridge", help="Optional recman evidence_bridge.csv file.")
+    p_cg_scaf.add_argument("--manuscript", help="Optional manuscript for section hints.")
+    p_cg_scaf.add_argument("-o", "--output", help="Write claim_graph.json to file instead of stdout.")
+    p_cg_scaf.set_defaults(func=_cmd_claim_graph)
+
+    p_cg_chk = cg_sub.add_parser("check", help="Audit a claim_graph.json for provenance gaps, contradiction coverage, and epistemic alignment (CGH-001..005).")
+    p_cg_chk.add_argument("graph", help="Path to claim_graph.json.")
+    p_cg_chk.add_argument("--bib", help="Optional .bib file to verify literature keys.")
+    p_cg_chk.add_argument("--data-claims", help="Optional data_claims.csv to verify data bindings.")
+    p_cg_chk.add_argument("--recman-bridge", help="Optional recman evidence_bridge.csv to verify artifact bindings.")
+    p_cg_chk.add_argument("--manuscript", help="Optional manuscript to verify manuscript_anchor quotes.")
+    p_cg_chk.add_argument("--workspace-root", help="Optional workspace root for local file confinement.")
+    p_cg_chk.add_argument("--format", choices=("text", "markdown", "html", "json", "sarif"), default="text")
+    p_cg_chk.add_argument("-o", "--output", help="Write report to file instead of stdout.")
+    p_cg_chk.add_argument("--fail-on", choices=("P0", "P1", "P2", "none"), default=None)
+    p_cg_chk.set_defaults(func=_cmd_claim_graph)
+
+    p_cg_exp = cg_sub.add_parser("export", help="Export a claim_graph.json as Markdown outline, Mermaid diagram, citation-strength CSV, or JSON.")
+    p_cg_exp.add_argument("graph", help="Path to claim_graph.json.")
+    p_cg_exp.add_argument("--format", choices=("markdown", "mermaid", "citation-strength", "json"), default="markdown")
+    p_cg_exp.add_argument("--lang", choices=("en", "zh"), default="en")
+    p_cg_exp.add_argument("-o", "--output", help="Write export to file instead of stdout.")
+    p_cg_exp.set_defaults(func=_cmd_claim_graph)
+
+    # closure (3-way peer-review & advisor revision closure verifier, REV-001..004)
+    p_clo = sub.add_parser(
+        "closure",
+        help="Verify 3-way peer-review/advisor revision closure across comments, response letter, v1, and v2 manuscripts (REV-001..004).",
+    )
+    p_clo.add_argument("comments", help="Path to reviewer comments (.txt/.md) or commented Word draft (.docx).")
+    p_clo.add_argument("response", help="Path to point-by-point response letter (.md/.txt).")
+    p_clo.add_argument("--v1", required=True, help="Path to prior v1 manuscript (.docx/.md/.tex).")
+    p_clo.add_argument("--v2", required=True, help="Path to revised v2 manuscript (.docx/.md/.tex).")
+    p_clo.add_argument("--bib", help="Optional shared .bib file for symmetric v1/v2 audit.")
+    p_clo.add_argument("--v1-bib", help="Optional v1-specific .bib file.")
+    p_clo.add_argument("--v2-bib", help="Optional v2-specific .bib file.")
+    p_clo.add_argument("--profile", choices=sorted(PROFILES), default="general")
+    p_clo.add_argument("--ledger", help="Optional review_ledger.json path to record this closure round.")
+    p_clo.add_argument("--round-id", default="R1", help="Revision round identifier (default: R1).")
+    p_clo.add_argument("--owner", default="", help="Optional round owner label.")
+    p_clo.add_argument("--lang", choices=("en", "zh"), default="en")
+    p_clo.add_argument("--format", choices=("markdown", "json"), default="markdown")
+    p_clo.add_argument("-o", "--output", help="Write closure report to file instead of stdout.")
+    p_clo.add_argument("--fail-on", choices=("P0", "P1", "P2", "none"), default=None)
+    p_clo.set_defaults(func=_cmd_closure)
+
+    # ledger (persistent edit-resilient multi-agent review ledger)
+    p_led = sub.add_parser(
+        "ledger",
+        help="Manage the persistent edit-resilient multi-agent review ledger (.paperrigor/review_ledger.json).",
+    )
+    p_led.set_defaults(func=_cmd_ledger, ledger_command=None)
+    led_sub = p_led.add_subparsers(dest="ledger_command")
+
+    p_l_sync = led_sub.add_parser("sync", help="Run deterministic manuscript audit and sync findings into review_ledger.json.")
+    p_l_sync.add_argument("manuscript", help="Path to .docx, .tex, or .md manuscript.")
+    p_l_sync.add_argument("--ledger", default=DEFAULT_LEDGER_REL, help=f"Path to review ledger (default: {DEFAULT_LEDGER_REL}).")
+    p_l_sync.add_argument("--bib", help="Optional .bib file.")
+    p_l_sync.add_argument("--claim-graph", help="Optional claim_graph.json.")
+    p_l_sync.add_argument("--data-claims", help="Optional data_claims.csv.")
+    p_l_sync.add_argument("--recman-bridge", help="Optional recman evidence_bridge.csv.")
+    p_l_sync.add_argument("--profile", choices=sorted(PROFILES), default="general")
+    p_l_sync.add_argument("--rev", default="", help="Optional revision label (e.g., v2).")
+    p_l_sync.add_argument("-o", "--output", help="Write sync JSON summary to file.")
+    p_l_sync.set_defaults(func=_cmd_ledger)
+
+    p_l_st = led_sub.add_parser("status", help="Show summary counts and severity status of a review ledger.")
+    p_l_st.add_argument("--ledger", default=DEFAULT_LEDGER_REL, help=f"Path to review ledger (default: {DEFAULT_LEDGER_REL}).")
+    p_l_st.add_argument("--format", choices=("text", "json"), default="text")
+    p_l_st.add_argument("-o", "--output", help="Write status to file.")
+    p_l_st.set_defaults(func=_cmd_ledger)
+
+    p_l_adj = led_sub.add_parser("adjudicate", help="Record a human adjudication decision (waived, resolved, or open) on a finding.")
+    p_l_adj.add_argument("finding_id", help="Target finding_id in the review ledger.")
+    p_l_adj.add_argument("decision", choices=("waived", "resolved", "open"), help="Adjudication decision.")
+    p_l_adj.add_argument("--ledger", default=DEFAULT_LEDGER_REL, help=f"Path to review ledger (default: {DEFAULT_LEDGER_REL}).")
+    p_l_adj.add_argument("--actor", default="researcher", help="Human actor name (default: researcher).")
+    p_l_adj.add_argument("--rationale", default="", help="Required rationale when waiving a finding.")
+    p_l_adj.add_argument("--note", default="", help="Optional reviewer note.")
+    p_l_adj.add_argument("--promote-severity", choices=("", "P0", "P1", "P2"), default="", help="Optional severity promotion for an accepted agent finding.")
+    p_l_adj.add_argument("-o", "--output", help="Write adjudication result JSON to file.")
+    p_l_adj.set_defaults(func=_cmd_ledger)
+
+    p_l_ho = led_sub.add_parser("handoff", help="Export a role-partitioned multi-agent handoff packet with untrusted-data framing.")
+    p_l_ho.add_argument("--ledger", default=DEFAULT_LEDGER_REL, help=f"Path to review ledger (default: {DEFAULT_LEDGER_REL}).")
+    p_l_ho.add_argument("--role", default="all", help="Role filter (all, stats_agent, citation_agent, revision_agent, logic_agent).")
+    p_l_ho.add_argument("--include-resolved", action="store_true", help="Include resolved/waived findings in the packet.")
+    p_l_ho.add_argument("-o", "--output", help="Write handoff JSON to file.")
+    p_l_ho.set_defaults(func=_cmd_ledger)
+
+    p_l_sub = led_sub.add_parser("submit-agent", help="Ingest external agent findings through the strict Tier 1-3 quote gate and P0 isolation.")
+    p_l_sub.add_argument("findings_json", help="Path to JSON file containing agent findings list.")
+    p_l_sub.add_argument("--manuscript", required=True, help="Path to manuscript against which quotes are verified.")
+    p_l_sub.add_argument("--ledger", default=DEFAULT_LEDGER_REL, help=f"Path to review ledger (default: {DEFAULT_LEDGER_REL}).")
+    p_l_sub.add_argument("--bib", help="Optional .bib file to verify agent-cited keys.")
+    p_l_sub.add_argument("--claim-graph", help="Optional claim_graph.json to verify referenced claim IDs.")
+    p_l_sub.add_argument("-o", "--output", help="Write ingestion result JSON to file.")
+    p_l_sub.set_defaults(func=_cmd_ledger)
 
     return parser
 

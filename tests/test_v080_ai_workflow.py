@@ -549,12 +549,12 @@ def test_focus_ai_risks_and_examples_ai_draft_revision(tmp_path: Path, capsys: A
     assert data["metrics"]["verification_coverage"]["fully_verified"] is False
 
 
-def test_mcp_stays_at_20_tools_and_supports_v080_arguments() -> None:
-    """MCP server exposes 20 tools (19 local, 1 opt-in online) and supports v0.8.0+ parameters."""
+def test_mcp_stays_at_24_tools_and_supports_v080_arguments() -> None:
+    """MCP server exposes 24 tools (23 local, 1 opt-in online) and supports v0.8.0+ parameters."""
     tl = handle_mcp_request({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
     assert tl is not None
     tools = tl["result"]["tools"]
-    assert len(tools) == 20
+    assert len(tools) == 24
     online_tools = [t["name"] for t in tools if t.get("annotations", {}).get("openWorldHint") is True]
     assert online_tools == ["verify_bibtex_online"]
 

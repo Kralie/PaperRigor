@@ -297,7 +297,7 @@ def test_workbench_generated_html_js_syntax_and_handlers() -> None:
         server.shutdown()
         server.server_close()
 
-    assert health["version"] == paperrigor.__version__ == "0.9.2"
+    assert health["version"] == paperrigor.__version__ == "0.10.0"
     assert html == WORKBENCH_HTML
 
     scripts = re.findall(r"<script(?:\s[^>]*)?>(.*?)</script>", html, flags=re.DOTALL | re.IGNORECASE)

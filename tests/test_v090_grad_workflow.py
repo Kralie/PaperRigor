@@ -674,11 +674,11 @@ def test_round1_cli_documented_aliases_and_mcp_skill_parity(
     assert diff_sum.is_file() and "Summary of Manuscript Revisions" in diff_sum.read_text(encoding="utf-8")
     capsys.readouterr()
 
-    # MCP initialize instructions match exact len(MCP_TOOLS) == 20 and advertise .docx
+    # MCP initialize instructions match exact len(MCP_TOOLS) == 24 and advertise .docx
     init_resp = handle_mcp_request({"jsonrpc": "2.0", "id": 99, "method": "initialize", "params": {}})
     assert init_resp is not None
     assert str(len(MCP_TOOLS)) in init_resp["result"]["instructions"]
-    assert len(MCP_TOOLS) == 20
+    assert len(MCP_TOOLS) == 24
     tool_map = {t["name"]: t for t in MCP_TOOLS}
     assert ".docx" in tool_map["audit_manuscript"]["description"].lower()
     assert ".docx" in tool_map["rebuttal_studio"]["description"].lower()

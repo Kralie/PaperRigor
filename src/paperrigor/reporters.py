@@ -168,8 +168,16 @@ def render_json(report: AuditReport) -> str:
     return json.dumps(report.to_dict(), ensure_ascii=False, indent=2) + "\n"
 
 
-def render_sarif(report: AuditReport) -> str:
-    """Emit SARIF 2.1.0 JSON for native GitHub Code Scanning / Actions integration."""
+def render_sarif(report: AuditReport, *, ledger: dict[str, Any] | None = None) -> str:
+    """Emit SARIF 2.1.0 JSON with partialFingerprints, snippets, suppressions, and coverage metadata."""
+    waived_by_fp: dict[str, str] = {}
+    if ledger is not None:
+        for entry in ledger.get("entries") or []:
+            if entry.get("status") == "waived" and entry.get("fingerprint"):
+                adjs = entry.get("adjudications") or []
+                rationale = adjs[-1].get("rationale", "Waived in PaperRigor review ledger") if adjs else "Waived"
+                waived_by_fp[str(entry["fingerprint"])] = str(rationale)
+
     rules_map: dict[str, dict[str, Any]] = {}
     results: list[dict[str, Any]] = []
     for f in report.sorted_findings():
@@ -181,38 +189,66 @@ def render_sarif(report: AuditReport) -> str:
                 "help": {"text": f.suggestion or f.message},
             }
         artifact_uri = _encode_sarif_uri(f.file or report.target)
-        results.append(
-            {
-                "ruleId": f.rule_id,
-                "level": f.severity.sarif_level,
-                "message": {"text": f"{f.message} {f.suggestion}".strip()},
-                "locations": [
-                    {
-                        "physicalLocation": {
-                            "artifactLocation": {"uri": artifact_uri},
-                            "region": {"startLine": max(1, f.line)},
-                        }
+        region: dict[str, Any] = {"startLine": max(1, f.line)}
+        snippet_txt = (f.anchor.get("exact") if isinstance(f.anchor, dict) else "") or f.excerpt
+        if snippet_txt:
+            region["snippet"] = {"text": str(snippet_txt)[:240]}
+
+        # Isolate AI-agent findings to SARIF "note" so deterministic CI gates cannot be polluted
+        eff_level = "note" if f.origin == "agent" else f.severity.sarif_level
+        item: dict[str, Any] = {
+            "ruleId": f.rule_id,
+            "level": eff_level,
+            "message": {"text": f"{f.message} {f.suggestion}".strip()},
+            "locations": [
+                {
+                    "physicalLocation": {
+                        "artifactLocation": {"uri": artifact_uri},
+                        "region": region,
                     }
-                ],
+                }
+            ],
+        }
+        if f.fingerprint:
+            item["partialFingerprints"] = {"paperrigor/v1": f.fingerprint}
+            if f.fingerprint in waived_by_fp:
+                item["suppressions"] = [
+                    {
+                        "kind": "inSource",
+                        "status": "accepted",
+                        "justification": waived_by_fp[f.fingerprint],
+                    }
+                ]
+        props: dict[str, Any] = {"origin": f.origin or "deterministic"}
+        if isinstance(f.anchor, dict):
+            props["anchor"] = f.anchor
+        item["properties"] = props
+        results.append(item)
+
+    run_obj: dict[str, Any] = {
+        "tool": {
+            "driver": {
+                "name": report.tool,
+                "version": report.version,
+                "informationUri": "https://github.com/Kralie/PaperRigor",
+                "rules": list(rules_map.values()),
             }
-        )
+        },
+        "results": results,
+    }
+    cov = report.metrics.get("verification_coverage")
+    if isinstance(cov, dict):
+        run_obj["invocations"] = [
+            {
+                "executionSuccessful": True,
+                "properties": {"verification_coverage": cov},
+            }
+        ]
 
     sarif = {
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
         "version": "2.1.0",
-        "runs": [
-            {
-                "tool": {
-                    "driver": {
-                        "name": report.tool,
-                        "version": report.version,
-                        "informationUri": "https://github.com/Kralie/PaperRigor",
-                        "rules": list(rules_map.values()),
-                    }
-                },
-                "results": results,
-            }
-        ],
+        "runs": [run_obj],
     }
     return json.dumps(sarif, ensure_ascii=False, indent=2) + "\n"
 
