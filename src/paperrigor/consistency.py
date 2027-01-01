@@ -945,12 +945,138 @@ def _audit_con_003(
     return findings, abstained, checks_run
 
 
+_CON004_POS_RE = re.compile(
+    r"\b(?:significantly\s+(?:improv\w*|increas\w*|enhanc\w*|reduc\w*|outperform\w*|exceed\w*|higher|lower|better|faster)|"
+    r"statistically\s+significant\s+(?:improvement|increase|reduction|gain|difference|effect)|"
+    r"substantially\s+(?:improv\w*|outperform\w*|increas\w*|reduc\w*)|"
+    r"clearly\s+(?:outperform\w*|improv\w*|demonstrat\w*))\b|"
+    r"(?:显著(?:提高|提升|降低|改善|优于|增加|减少)|具有统计学意义的(?:改善|提升|差异))",
+    re.IGNORECASE,
+)
+
+_CON004_NULL_RE = re.compile(
+    r"\b(?:no\s+statistically\s+significant\s+(?:difference|improvement|effect|change|gain)|"
+    r"no\s+significant\s+(?:difference|improvement|effect|change|gain|benefit)|"
+    r"not\s+statistically\s+significant|"
+    r"did\s+not\s+(?:significantly\s+)?(?:improve|differ|outperform|reach\s+(?:statistical\s+)?significance)|"
+    r"failed\s+to\s+reach\s+(?:statistical\s+)?significance|"
+    r"p\s*[=>]\s*0?\.(?:0[6-9]|[1-9]\d*))\b|"
+    r"(?:无(?:统计学)?显著(?:性)?差异|未达到?(?:统计学)?显著(?:性)?水平|没有显著(?:改善|提升|差异))",
+    re.IGNORECASE,
+)
+
+_CON004_EXCLUSION_RE = re.compile(
+    r"\b(?:limitation|future\s+work|baseline|ablation|control\s+group|placebo|without\s+\w+|"
+    r"sensitivity\s+analysis|subgroup|secondary\s+outcome|exploratory|adverse|toxicity|"
+    r"in\s+contrast|however|whereas|although|except|unlike|prior\s+work|previous\s+stud\w+)\b|"
+    r"(?:局限性|未来工作|基线|消融|对照组|敏感性分析|亚组|次要终点|不良反应|然而|但是|相反|不同于)",
+    re.IGNORECASE,
+)
+
+_CON004_STOP = frozenset({
+    "the", "and", "for", "with", "that", "this", "from", "were", "was", "are", "our",
+    "model", "method", "approach", "system", "study", "paper", "result", "results",
+    "significant", "significantly", "statistically", "difference", "effect", "change",
+    "higher", "lower", "better", "improved", "improvement", "increase", "reduction",
+    "compared", "between", "across", "showed", "found", "observed", "demonstrated",
+    "data", "analysis", "group", "groups", "table", "figure", "section", "value",
+})
+
+_CON004_TOK_RE = re.compile(r"[a-z]{3,}|[\u4e00-\u9fff]{2,}")
+
+
+def _con004_domain_tokens(text: str) -> set[str]:
+    return {t for t in _CON004_TOK_RE.findall(text.lower()) if t not in _CON004_STOP}
+
+
+def _audit_con_004(
+    ms: ParsedManuscript,
+    line_bucket: dict[tuple[str, int], str],
+) -> tuple[list[Finding], list[str], int]:
+    """CON-004 (P2 advisory): Abstract/Conclusion positive headline vs. Results null/non-significant finding."""
+    findings: list[Finding] = []
+    abstained: list[str] = []
+    checks_run = 0
+
+    # Identify sentences in Abstract/Conclusion vs Results (excluding Limitations/Future Work)
+    pos_claims: list[tuple[SourceLine, str, set[str], str]] = []
+    null_results: list[tuple[SourceLine, str, set[str]]] = []
+
+    sec_title_map: dict[tuple[str, int], str] = {}
+    for sec in ms.sections:
+        for sl in sec.lines:
+            sec_title_map[(sl.file, sl.line_no)] = sec.title.lower()
+
+    for sl in ms.lines:
+        if sl.in_code or not sl.text.strip():
+            continue
+        sec_title = sec_title_map.get((sl.file, sl.line_no), "")
+        if any(k in sec_title for k in ("limitation", "future", "reference", "acknowledg", "局限", "参考")):
+            continue
+        bucket = line_bucket.get((sl.file, sl.line_no), "")
+        if bucket not in ("abstract", "conclusion", "results"):
+            continue
+
+        # Split into sentences cleanly
+        for sent in re.split(r"(?<=[.!?。！？])\s+", sl.text):
+            sent = sent.strip()
+            if len(sent) < 20:
+                continue
+            if _CON004_EXCLUSION_RE.search(sent):
+                continue
+            if bucket in ("abstract", "conclusion") and _CON004_POS_RE.search(sent) and not _CON004_NULL_RE.search(sent):
+                toks = _con004_domain_tokens(sent)
+                if len(toks) >= 2:
+                    pos_claims.append((sl, sent, toks, bucket))
+            elif bucket == "results" and _CON004_NULL_RE.search(sent):
+                toks = _con004_domain_tokens(sent)
+                if len(toks) >= 2:
+                    null_results.append((sl, sent, toks))
+
+    if not pos_claims or not null_results:
+        return findings, abstained, checks_run
+
+    seen_lines: set[tuple[str, int]] = set()
+    for p_sl, p_sent, p_toks, p_bucket in pos_claims:
+        for r_sl, r_sent, r_toks in null_results:
+            checks_run += 1
+            shared = sorted(p_toks & r_toks)
+            if len(shared) >= 2:
+                key = (p_sl.file, p_sl.line_no)
+                if key in seen_lines:
+                    continue
+                seen_lines.add(key)
+                findings.append(
+                    Finding(
+                        rule_id="CON-004",
+                        severity=Severity.P2,
+                        category="Manuscript Consistency",
+                        message=(
+                            f"Potential directional spin ({p_bucket.capitalize()} vs. Results line {r_sl.line_no}): "
+                            f"{p_bucket.capitalize()} reports a significant positive effect on shared terms "
+                            f"({', '.join(shared[:4])}), while Results reports a non-significant/null outcome."
+                        ),
+                        file=p_sl.file,
+                        line=p_sl.line_no,
+                        excerpt=p_sent[:160],
+                        suggestion=(
+                            f"Verify whether {p_bucket.capitalize()} and Results line {r_sl.line_no} describe the same endpoint; "
+                            "if they differ (e.g., primary vs. secondary outcome), specify the endpoint explicitly."
+                        ),
+                        reference="PaperRigor Directional Consistency Advisory (CON-004)",
+                    )
+                )
+                break
+
+    return findings, abstained, checks_run
+
+
 def audit_manuscript_consistency(
     ms: ParsedManuscript,
     *,
     disabled_rules: set[str] | list[str] | None = None,
 ) -> tuple[list[Finding], dict[str, Any]]:
-    """Run zero-CSV intra-manuscript consistency checks (CON-001..CON-003)."""
+    """Run zero-CSV intra-manuscript consistency checks (CON-001..CON-004)."""
     disabled = set(disabled_rules or ())
     line_bucket = _build_line_to_bucket(ms)
     attrition_pairs = _extract_attrition_pairs(ms, line_bucket)
@@ -981,6 +1107,13 @@ def audit_manuscript_consistency(
         abstained.extend(a3)
         total_checks += c3
         executed.append("CON-003")
+
+    if "CON-004" not in disabled:
+        f4, a4, c4 = _audit_con_004(ms, line_bucket)
+        findings.extend(f4)
+        abstained.extend(a4)
+        total_checks += c4
+        executed.append("CON-004")
 
     meta: dict[str, Any] = {
         "executed_rules": executed,

@@ -111,16 +111,18 @@ STARTER_MCP_JSON = """{
 }
 """
 
-STARTER_AGENTS_MD = """# Research Writing & Verification Rules (PaperRigor)
+STARTER_AGENTS_MD = """# Research Writing & Verification Rules (PaperRigor — 24 MCP Tools)
 
-1. **High-Signal AI-Draft Checks First**: After editing any `.tex` or `.md` manuscript, run `audit_manuscript` (`focus="ai_risks"` or `profile="ai_draft"`) or `paperrigor check manuscript.tex --focus ai_risks` to catch zero-CSV revision drift (`CON-001..003`), dangling keys, and provenance issues without surface noise.
-2. **Citation Existence & Tone Shift**: Verify DOIs with explicit opt-in `verify_bibtex_online` / `paperrigor bib references.bib --verify-online` (never treat missing DOI as fake literature or unverified as passed). Check epistemic inflation (`CIT-005`) using either reading notes or a 3-column `citation_strength.csv` (`citekey,epistemic_level,scope_note`).
-3. **Zero-CSV to CSV Quantitative Verification**:
-   - **L0 (No CSV)**: Run `audit_data_claims(mode="audit_sheet")` / `paperrigor data audit-sheet manuscript.md` to generate a 5-minute manual checklist for Excel/Origin/Prism users.
-   - **L1 (Minimal JSON)**: Bind `pr:metric=KEY` against a small `metrics.json` (`--metrics`).
-   - **L2 (CSV/TSV/JSON tables)**: Use opt-in `data_claims.csv` (`DAT-001..006`).
-4. **Decoupled recman Bridge**: When `evidence_bridge.csv` is present, pass `--recman-bridge` (scoped to the current manuscript by default) to catch missing, superseded, drifted, or stale evidence (`BRG-001..004`).
-5. **Rebuttal Discipline**: Use `rebuttal_studio` / `paperrigor rebuttal check` to guarantee 100% reviewer comment coverage and valid line bounds.
+1. **Pre-Writing Claim Graph (`CGH-001..005`)**: Before drafting, scaffold and verify `claim_graph.json` (`scaffold_claim_graph` / `audit_claim_graph` or `paperrigor claim-graph scaffold|check`) to link research questions, claims, reading cards, BibTeX keys, data claims, and `recman` records.
+2. **High-Signal AI-Draft, Statistical & Table Checks First**: After editing any `.tex`, `.md`, or `.docx` manuscript, run `audit_manuscript` (`focus="ai_risks"` or `profile="ai_draft"`) or `paperrigor check manuscript.tex --focus ai_risks` to catch zero-CSV revision drift (`CON-001..004`), statistical inconsistencies (`STT-001..003`), table-to-prose mismatches (`TBL-001..002`), dangling keys, and provenance issues without surface noise.
+3. **Citation Existence & Tone Shift**: Verify DOIs with explicit opt-in `verify_bibtex_online` / `paperrigor bib references.bib --verify-online` (never treat missing DOI as fake literature or unverified as passed). Check epistemic inflation (`CIT-005`) using reading notes or a 3-column `citation_strength.csv` (`citekey,epistemic_level,scope_note`).
+4. **Zero-CSV to CSV Quantitative Verification & recman Bridge**:
+   - **L0 (No CSV)**: `audit_data_claims(mode="audit_sheet")` / `paperrigor data audit-sheet manuscript.md` (5-minute manual checklist).
+   - **L1 (Minimal JSON)**: Bind `pr:metric=KEY` against `metrics.json` (`--metrics`).
+   - **L2 (CSV/TSV/JSON tables)**: Opt-in `data_claims.csv` (`DAT-001..006`).
+   - **Bridge**: Pass `--recman-bridge` (`evidence_bridge.csv`, scoped to current manuscript) for `BRG-001..004`.
+5. **Advisor & Peer-Review Closure Loop (`REV-001..004`)**: Use `audit_revision_closure` / `paperrigor closure` to 3-way verify reviewer/advisor comments + response letter + `v1`/`v2` drafts (catching phantom edits, unchanged `v1` quotes, missing responses, and newly introduced `v2` regressions).
+6. **Multi-Agent Continuous Review Ledger**: Use `collaborate_review_ledger` / `paperrigor ledger sync|status|submit-agent|adjudicate|handoff` for edit-resilient `TextQuoteAnchor` tracking, anti-hallucination agent critique gating (AI findings capped at `<= P1`), expiring waivers, and role-partitioned handoffs.
 """
 
 STARTER_CLAUDE_MD = """# PaperRigor Instructions for Claude Code
@@ -141,20 +143,19 @@ description: Local-first scientific verification for AI-assisted drafts via CLI 
 
 Use PaperRigor as a deterministic verifier—never report unchecked items as passed.
 
-## Core Workflows (MCP Tools / CLI Parity — 18 Tools)
-1. **AI-Draft High-Signal Audit (Zero CSV)**: `audit_manuscript(focus="ai_risks")` / `paperrigor check paper.md --focus ai_risks` — checks `CON-001..003` (cross-section `n`, caption vs body, repeated headline metrics), citations, and provenance while folding low-value surface alerts.
-2. **Real Citations & Tone Shift**:
-   - Opt-in online DOI check (`openWorldHint: true`, sends ONLY public DOIs): `verify_bibtex_online` / `paperrigor bib refs.bib --verify-online`. Missing DOI on `@article`/`@inproceedings` yields `BIB-017` (P2 blind spot, never fake); `@book`/`@misc`/submitted entries are skipped; inspect `verification_coverage`.
-   - Tone inflation (`CIT-005`): pass reading notes OR a 3-column `citation_strength.csv` (`citekey,epistemic_level,scope_note`) to `reading_notes_path`.
-3. **Quantitative Check Ladder (No Excel Parser Needed)**:
-   - **L0 (Zero CSV)**: `audit_data_claims(mode="audit_sheet", manuscript_path=...)` / `paperrigor data audit-sheet paper.md` — 5-minute manual checklist for Excel/Origin/Prism.
-   - **L1 (Minimal JSON)**: `audit_data_claims(metrics_path="metrics.json", manuscript_path=...)` / `paperrigor data check --metrics metrics.json --manuscript paper.md`.
-   - **L2 (Raw Tables)**: `scaffold_data_claims` + `audit_data_claims(data_claims_path=...)` (`DAT-001..006`).
-4. **Decoupled recman Bridge**: pass `recman_bridge_path` (and optional `recman_root`) to `audit_manuscript` or run `paperrigor bridge check evidence_bridge.csv --manuscript paper.md` (`BRG-001..004`, manuscript-scoped by default).
-5. **Reading, BibTeX & Rebuttal**: `decode_academic_text`, `scaffold_reading_note`, `import_reading_notes`, `audit_bibtex`, `audit_evidence_ledger`, `rebuttal_studio`, `generate_checklist`, `list_rules_and_profiles`.
+## Core Workflows (MCP Tools / CLI Parity — 24 Tools)
+1. **Pre-Writing Claim Graph (`CGH-001..005`)**: `scaffold_claim_graph` / `audit_claim_graph` (`paperrigor claim-graph scaffold|check|export`) — links research questions, claims, reading cards, BibTeX, data claims, and recman snapshots before drafting.
+2. **In-Writing Manuscript, Statistical & Table Audit (Zero CSV)**: `audit_manuscript(focus="ai_risks")` / `paperrigor check paper.md --focus ai_risks` — checks `CON-001..004` (cross-section `n`, caption vs body, headline drift, directional spin), `STT-001..003` (test-statistic vs `p`-value & bounds), `TBL-001..002` (table-to-prose & cross-ref integrity), citations, and provenance.
+3. **Real Citations & Tone Shift**:
+   - Opt-in online DOI check (`openWorldHint: true`, sends ONLY public DOIs): `verify_bibtex_online` / `paperrigor bib refs.bib --verify-online`. Missing DOI yields `BIB-017` (P2 blind spot, never fake); inspect `verification_coverage`.
+   - Tone inflation (`CIT-005`): pass reading notes OR 3-column `citation_strength.csv` to `reading_notes_path`.
+4. **Quantitative Check Ladder (L0–L2) & recman Bridge**:
+   - **L0**: `audit_data_claims(mode="audit_sheet")` | **L1**: `metrics.json` | **L2**: `data_claims.csv` (`DAT-001..006`) | **Bridge**: `evidence_bridge.csv` (`BRG-001..004`).
+5. **Advisor & Peer-Review Closure Loop (`REV-001..004`)**: `audit_revision_closure` / `paperrigor closure check` — 3-way checks reviewer/advisor comments + response letter + `v1`/`v2` drafts for phantom edits, unchanged `v1` quotes, missing responses, and new `v2` regressions.
+6. **Multi-Agent Persistent Review Ledger**: `collaborate_review_ledger` / `paperrigor ledger sync|status|submit-agent|adjudicate|handoff` — edit-resilient `TextQuoteAnchor` tracking, anti-hallucination agent submission gate, expiring composite-evidence waivers, and role-partitioned handoffs.
 
 ## Boundaries
-- 17/18 MCP tools (`openWorldHint: false`) run 100% locally with zero network imports.
+- 23/24 MCP tools (`openWorldHint: false`) run 100% locally with zero network imports.
 - Only `verify_bibtex_online` / `--verify-online` contacts Crossref/OpenAlex (DOIs only).
 """
 

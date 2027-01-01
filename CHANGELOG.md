@@ -2,6 +2,38 @@
 
 All notable changes to **PaperRigor** are documented in this file.
 
+## [0.10.0] - 2026-12-31
+
+### Added — Full-Lifecycle Scientific Paper Evidence & Quality Workbench (4 Pillars, +15 Rules, +4 MCP Tools)
+- **Pillar 1 — Pre-Writing Argument–Literature–Data Claim Graph (`claim_graph.py`, `CGH-001`–`CGH-005`)**:
+  - Introduces an explicit pre-writing `claim_graph.json` connecting `ResearchQuestion -> Claim -> EvidenceNode` (supporting, contradicting, and qualifying literature/data/recman edges) with `scaffold`, `check`, and `export` (Markdown outline, Mermaid diagram, `citation_strength.csv`) via CLI (`paperrigor claim-graph`), MCP (`scaffold_claim_graph` [RW] / `audit_claim_graph` [RO]), and Web API (`/api/claim-graph/*`).
+  - Audits provenance gaps (`CGH-001`, respecting pre-writing `requires_data` without false overlap), dangling `bib:`/`file:`/`recman:`/`data_claim:`/`manuscript_anchor` bindings with `#p<N>` fragment stripping and `Path.resolve().is_relative_to()` confinement (`CGH-002`), pre-writing epistemic strength inflation with primary-data bypass (`CGH-003`), unaddressed contradicting evidence (`CGH-004`), and unsupported research questions (`CGH-005`).
+- **Pillar 2 — In-Writing Statistical Recalculation, Structured Table Consistency & Directional Spin Guard (`stats_table.py`, `docx_parser.py`, `consistency.py`, `STT-001`–`STT-003`, `TBL-001`–`TBL-002`, `CON-004`)**:
+  - Pure-stdlib numerical special functions (log-space `math.lgamma` regularized incomplete gamma `Q(a, x)` and incomplete beta `I_x(a, b)` with Wilson–Hilferty and normal fallbacks plus explicit `ConvergenceError` abstention) for zero-dependency recalculation of APA/biomedical `t`, `F`, `chi2`, `r` (direct `I_{(1-|r|)(1+|r|)}`), and `z` test statistics (`STT-001` decision error `P0`, `STT-002` reporting mismatch `P1`, `STT-003` mathematically impossible values `P0`), with interval propagation for rounding, scientific notation, and non-integer `df`, both-direction one-tailed checks (`p/2`, `1 - p/2`), and two-tier multiple-comparison/robust-SE abstention.
+  - Structured table extraction across Markdown, LaTeX (`\multicolumn`/`\multirow`), and Word `.docx` (`w:gridSpan`/`w:vMerge`), verifying table-vs-prose discrepancies (`TBL-001` `P0`, excluding delta prose and decomposing compound cells like `12.4 ± 1.2`) and span-aware column integrity & explicit `Total` sum checks (`TBL-002` `P1`), plus non-LaTeX table cross-reference checks.
+  - Calibrated `CON-004` (`P2`) advisory detecting non-significant `p > 0.05` results paired with unqualified positive causal/efficacy framing in Discussion/Abstract while excluding Limitations, baseline comparisons, and ablations.
+- **Pillar 3 — 3-Way Peer-Review & Advisor Revision Closure Loop (`revision_loop.py`, `REV-001`–`REV-004`)**:
+  - Cross-verifies reviewer/advisor comments (`.txt`/`.md`/`.docx`), point-by-point response letter, prior `v1` manuscript, and revised `v2` manuscript via CLI (`paperrigor closure`), strictly read-only MCP (`audit_revision_closure`), and Web API (`/api/closure/check` + Step 4 UI button).
+  - Supports multi-ID headers, scoped revision-cue blockquote extraction (ignoring reviewer/Before quotes), deletion-markup stripping and insertion unwrapping, monotonic ellipsis segment verification, all four action states (`modified_manuscript`, `disagreed_with_evidence`, `deferred`, `clarification_only`), non-textual edit abstention, and symmetric `v1`/`v2` auxiliary auditing with span-first regression diffing.
+  - Detects phantom edits and unchanged-`v1` quotes (`REV-001` `P0`), quote wording drift (`REV-002` `P1`), unsubstantiated disagreements after boilerplate stripping (`REV-003` `P1`), and newly introduced `v2` regressions (`REV-004` `P0`/`P1`).
+- **Pillar 4 — Edit-Resilient Anchors & Persistent Multi-Agent Review Ledger (`review_ledger.py`, `reporters.py`)**:
+  - Adds W3C `TextQuoteSelector`-inspired `TextQuoteAnchor` (`exact`, `prefix`, `suffix`, `section_norm`, `occurrence_index`) and section-independent fingerprints to every finding; implements hardened 4-tier `reanchor_locator` (exact+context -> unique exact -> whitespace/punctuation-normalized -> bounded difflib fuzzy) surviving paragraph insertions and renumbering.
+  - Consolidates finding states, revision snapshots, and closure rounds into a single `.paperrigor/review_ledger.json` with cross-platform lockfile + atomic `os.replace`, composite relational `evidence_sha12` expiring waivers (`waived | resolved | open`), strict anti-hallucination Tier 1–3 agent submission gate + P0 isolation (`origin="agent"` never emits `P0` without explicit human promotion), untrusted-data handoff framing, and upgraded SARIF 2.1.0 output (`partialFingerprints`, `region.snippet`, `suppressions`, agent `level="note"`).
+- **CLI, MCP, Web Workbench & Skill Parity**:
+  - Added 3 CLI subcommand groups (`claim-graph`, `closure`, `ledger`) and `--claim-graph` on `check` (100% backward-compatible with all 18 prior groups).
+  - Expanded stdio MCP server from 20 to **24 tools** (`23/24` strictly local `openWorldHint: false`; `verify_bibtex_online` remains the sole `openWorldHint: true` tool) with strict read-only vs. mutating separation (`audit_claim_graph` [RO], `scaffold_claim_graph` [RW], `audit_revision_closure` [RO], `collaborate_review_ledger` [RW]).
+  - Expanded rule catalog from 72 to **87 rules** (`+15` evidence/stats/closure rules, zero new surface style rules) and fixed `scaffold.py` starter skill tool-count drift (`18 -> 24`).
+
+### Explicitly Not Added (Subtraction & Deep Review Discipline)
+- Cut W3C PROV JSON-LD export to avoid ontology bloat; kept `claim_graph.json` compact and human-editable.
+- Consolidated `revision_rounds` inside `.paperrigor/review_ledger.json` rather than introducing a separate state file.
+- Kept `dependencies = []` (pure Python 3.10+ stdlib), zero outbound network in all new modules, and decoupled `recman` integration strictly via read-only `evidence_bridge.csv`.
+
+
+### Independent release QA correction (2027-01-01)
+- Mapped actual closure verification statuses to the appropriate success, warning, manual-review and failure badges. An abstained/non-textual edit cannot produce the all-verified banner.
+- Windows Python 3.12: 176/176 tests passed (including optional SciPy oracle); Edge actual workflows passed with synthetic files and no page errors or external requests.
+
 ## [0.9.2] - 2026-12-30
 
 ### Fixed — Narrow-Viewport (`320px`/`390px`) Workbench Overflow & Conservative BibTeX-Free Same-Paper Binding
@@ -12,11 +44,6 @@ All notable changes to **PaperRigor** are documented in this file.
   - Conservatively links PDF papers and matching Zotero/Obsidian notes even when no `.bib` file is imported (e.g., `chen2024_hydrogel.pdf` + `chen2024_notes.md` and `patel2025_sensor.pdf` + `patel2025_notes.md` now synthesize as **2 papers** instead of 4, matching BibTeX mode) using unambiguous 1-to-1 signals (author+year prefix, verbatim quote overlap `>= 40` chars, strong title overlap).
   - **Zero evidence loss**: when linked PDF and note cards share an identical verbatim quote, merges all metadata (`zotero://` links, YAML `conditions:`, `- Key limit:` / `- Note:` caveats, page anchors, boundary alerts, `source_files` provenance, and conservative epistemic level) instead of silently dropping the second card; also updated `parse_zotero_or_obsidian_notes` to retain YAML `conditions:` and `- Key limit:` / `- Note:` bullets.
   - **No blind force-merging + clear choices**: never auto-merges conflicting author+year keys, prefix collisions with contradicting titles and zero shared quotes, or competing uncorroborated files; keeps them separate and surfaces explicit `paper_linking["ambiguous_candidates"]` choices in JSON, Markdown outline reminders, CLI (`--link SRC=KEY`, `--no-auto-link`), MCP (`paper_links`, `allow_auto_link`), and one-click Web UI buttons (**Link to `@key`** / **Keep Separate** / editable per-file **Paper key**).
-
-### Independent release verification (2026-12-31)
-- Windows Python 3.12 offline installation of a locally built wheel; all 166 candidate tests passed.
-- Microsoft Edge browser: file upload, document checking, draft comparison and rebuttal operations succeeded; the two-paper/nine-claim synthesis matched with and without BibTeX, and 16 viewport/page combinations had no whole-page overflow.
-- These are synthetic functional checks, not a comprehensive security or independent scientific audit.
 
 ## [0.9.1] - 2026-12-30
 

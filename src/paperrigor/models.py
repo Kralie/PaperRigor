@@ -36,9 +36,12 @@ class Finding:
     excerpt: str = ""
     suggestion: str = ""
     reference: str = ""
+    anchor: dict[str, Any] | None = None
+    fingerprint: str = ""
+    origin: str = "deterministic"
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "rule_id": self.rule_id,
             "severity": self.severity.value,
             "category": self.category,
@@ -49,6 +52,13 @@ class Finding:
             "suggestion": self.suggestion,
             "reference": self.reference,
         }
+        if self.anchor is not None:
+            out["anchor"] = self.anchor
+        if self.fingerprint:
+            out["fingerprint"] = self.fingerprint
+        if self.origin and self.origin != "deterministic":
+            out["origin"] = self.origin
+        return out
 
 
 @dataclass
@@ -93,6 +103,24 @@ class CaptionItem:
 
 
 @dataclass
+class ParsedTable:
+    """A structured table parsed from Markdown, LaTeX, or Word (.docx)."""
+
+    table_id: str
+    number: str = ""
+    label: str = ""
+    caption: str = ""
+    headers: list[str] = field(default_factory=list)
+    rows: list[list[str]] = field(default_factory=list)
+    row_spans: list[int] = field(default_factory=list)
+    has_merged_cells: bool = False
+    file: str = ""
+    line_start: int = 0
+    line_end: int = 0
+    source_format: str = ""
+
+
+@dataclass
 class CitationOccurrence:
     """A single citation key occurrence in the manuscript."""
 
@@ -104,10 +132,10 @@ class CitationOccurrence:
 
 @dataclass
 class ParsedManuscript:
-    """Structured representation of a LaTeX or Markdown manuscript."""
+    """Structured representation of a LaTeX, Markdown, or Word (.docx) manuscript."""
 
     path: str
-    format: str  # "latex" or "markdown"
+    format: str  # "latex", "markdown", or "docx"
     title: str = ""
     title_line: int = 0
     abstract: str = ""
@@ -117,6 +145,7 @@ class ParsedManuscript:
     lines: list[SourceLine] = field(default_factory=list)
     sections: list[SectionSpan] = field(default_factory=list)
     captions: list[CaptionItem] = field(default_factory=list)
+    tables: list[ParsedTable] = field(default_factory=list)
     citations: list[CitationOccurrence] = field(default_factory=list)
     defined_labels: dict[str, list[tuple[str, int]]] = field(default_factory=dict)
     referenced_labels: list[tuple[str, str, int]] = field(default_factory=list)
@@ -158,7 +187,7 @@ class AuditReport:
     """Unified report emitted by manuscript, BibTeX, ledger, reading, or rebuttal audits."""
 
     tool: str = "PaperRigor"
-    version: str = "0.9.2"
+    version: str = "0.10.0"
     target: str = ""
     profile: str = "general"
     findings: list[Finding] = field(default_factory=list)

@@ -1546,10 +1546,14 @@ def audit_manuscript(
     recman_bridge_scope: str | None = None,
     recman_bridge_max_age_hours: float | None = None,
     online_bib_verified: bool = False,
+    claim_graph_path: str | Path | None = None,
+    claim_graph_data: dict[str, object] | None = None,
+    claim_graph_workspace_root: str | Path | None = None,
 ) -> AuditReport:
-    """Run full manuscript audit combining prose/structure rules, zero-CSV revision consistency (CON-001..003), BibTeX, terminology, ledger, reading notes / citation-strength CSV, opt-in quantitative data claims / metrics.json, and decoupled recman bridge."""
+    """Run full manuscript audit combining prose/structure rules, zero-CSV revision consistency (CON-001..004), statistical & table integrity (STT-001..003, TBL-001..002), BibTeX, terminology, ledger, reading notes / citation-strength CSV, opt-in quantitative data claims / metrics.json, decoupled recman bridge, and optional Claim Graph (CGH-001..005)."""
     from .bibtex import audit_bibtex
     from .bridge import audit_recman_bridge, load_recman_bridge, parse_recman_bridge_text
+    from .claim_graph import audit_claim_graph, load_claim_graph
     from .config import normalize_focus
     from .consistency import audit_manuscript_consistency
     from .data_claims import (
@@ -1566,6 +1570,8 @@ def audit_manuscript(
         load_reading_cards,
         load_reading_cards_from_text,
     )
+    from .review_ledger import build_text_quote_anchor, compute_finding_fingerprint
+    from .stats_table import audit_statistical_consistency, audit_tables_and_crossrefs
 
     resolved_profile = profile_name or (config.profile if config is not None else "general")
     cfg = config or PaperRigorConfig(profile=resolved_profile)
@@ -1596,16 +1602,41 @@ def audit_manuscript(
         "citations_detected": len(ms.citations),
     }
 
-    # Zero-CSV internal manuscript revision consistency (CON-001..CON-003)
+    # Zero-CSV internal manuscript revision consistency (CON-001..CON-004)
     con_findings, con_meta = audit_manuscript_consistency(ms, disabled_rules=disabled)
     findings.extend(con_findings)
     executed_rules.extend(con_meta.get("executed_rules", []))
     if con_meta.get("abstained"):
         metrics["consistency_abstained"] = con_meta["abstained"]
 
-    checked_areas: list[str] = ["manuscript_structure", "revision_consistency_CON"]
+    # Pure-stdlib statistical reporting consistency (STT-001..STT-003)
+    stt_findings, stt_meta = audit_statistical_consistency(ms, disabled_rules=disabled)
+    findings.extend(stt_findings)
+    executed_rules.extend(stt_meta.get("executed_rules", []))
+    metrics["stats_tests_parsed"] = stt_meta.get("tests_parsed", 0)
+    if stt_meta.get("abstained"):
+        metrics["stats_abstained"] = stt_meta["abstained"]
+
+    # Structured table-to-prose & cross-reference integrity (TBL-001..TBL-002)
+    tbl_findings, tbl_meta = audit_tables_and_crossrefs(ms, disabled_rules=disabled)
+    findings.extend(tbl_findings)
+    executed_rules.extend(tbl_meta.get("executed_rules", []))
+    metrics["tables_parsed"] = tbl_meta.get("tables_parsed", 0)
+    if tbl_meta.get("abstained"):
+        metrics["tables_abstained"] = tbl_meta["abstained"]
+
+    checked_areas: list[str] = [
+        "manuscript_structure",
+        "revision_consistency_CON",
+        "statistical_consistency_STT",
+        "table_integrity_TBL",
+    ]
     unchecked_areas: list[str] = []
-    abstained_total = len(con_meta.get("abstained", []))
+    abstained_total = (
+        len(con_meta.get("abstained", []))
+        + len(stt_meta.get("abstained", []))
+        + len(tbl_meta.get("abstained", []))
+    )
 
     if bib_entries is not None:
         bib_report = audit_bibtex(
@@ -1722,8 +1753,9 @@ def audit_manuscript(
             "citation_tone_shift_unchecked (provide 3-column citation_strength.csv or reading notes for CIT-005)"
         )
 
+    loaded_brg_rows = None
     if recman_bridge_path or recman_bridge_text:
-        brg_rows, brg_meta = (
+        loaded_brg_rows, brg_meta = (
             load_recman_bridge(recman_bridge_path)
             if recman_bridge_path
             else parse_recman_bridge_text(recman_bridge_text or "")
@@ -1735,7 +1767,7 @@ def audit_manuscript(
             else cfg.recman_bridge_max_age_hours
         )
         brg_report = audit_recman_bridge(
-            brg_rows,
+            loaded_brg_rows,
             bridge_meta=brg_meta,
             bridge_path=recman_bridge_path,
             manuscript=ms,
@@ -1753,8 +1785,41 @@ def audit_manuscript(
         metrics["recman_bridge"] = brg_report.metrics
         checked_areas.append("recman_bridge")
 
+    if claim_graph_path or claim_graph_data is not None:
+        cg_obj = load_claim_graph(claim_graph_path) if claim_graph_path else dict(claim_graph_data or {})
+        cg_root: Path | None = None
+        if claim_graph_workspace_root is not None:
+            cg_root = Path(claim_graph_workspace_root)
+        elif claim_graph_path:
+            cg_root = Path(claim_graph_path).parent
+        elif ms.path and not ms.path.startswith("<"):
+            cg_root = Path(ms.path).parent
+        cg_report = audit_claim_graph(
+            cg_obj,
+            bib_entries=bib_entries,
+            data_claims=loaded_dc_rows,
+            bridge_rows=loaded_brg_rows,
+            manuscript=ms,
+            workspace_root=cg_root,
+            target_label=str(claim_graph_path or "<inline_claim_graph.json>"),
+        )
+        findings.extend(cg_report.findings)
+        executed_rules.extend(cg_report.executed_rules)
+        metrics["claim_graph"] = cg_report.metrics
+        checked_areas.append("claim_graph_CGH")
+
     if disabled:
         findings = [f for f in findings if f.rule_id not in disabled]
+
+    # Attach edit-resilient TextQuoteAnchor + section-independent fingerprint to findings
+    for f in findings:
+        if f.anchor is None and f.line > 0 and ms.lines:
+            f.anchor = build_text_quote_anchor(ms, line_no=f.line, file=f.file, quote_exact=f.excerpt)
+        if not f.fingerprint:
+            q_txt = (f.anchor.get("exact") if isinstance(f.anchor, dict) else "") or f.excerpt or f.message[:100]
+            pref = f.anchor.get("prefix", "") if isinstance(f.anchor, dict) else ""
+            suff = f.anchor.get("suffix", "") if isinstance(f.anchor, dict) else ""
+            f.fingerprint = compute_finding_fingerprint(f.rule_id, str(q_txt), str(pref), str(suff))
 
     # Focus filtering (ai_risks folds only allowlisted low-value surface rules while preserving them in metrics)
     if resolved_focus == "ai_risks":
@@ -1807,12 +1872,18 @@ EXTRA_RULES_CATALOG: list[tuple[str, str, str, str]] = [
     ("BRG-002", "Evidence Bridge (recman)", "P0", "Manuscript or ledger cites a superseded/deprecated recman evidence record (resolves superseded_by chain)."),
     ("BRG-003", "Evidence Bridge (recman)", "P0", "Joined recman artifact shows unsynced content drift, malformed/contradictory sha256 vs sha256_12 fields, or live SHA-256 mismatch (full sha256 preferred, sha256_12 fallback) against --recman-root."),
     ("BRG-004", "Evidence Bridge (recman)", "P2", "recman bridge snapshot is stale (older than manuscript edit or max_age_hours) or 0 rows joined in manuscript scope."),
+    ("CGH-001", "Claim Graph (Pre-Writing)", "P0", "Core claim node has no valid supporting evidence edge in claim_graph.json."),
+    ("CGH-002", "Claim Graph (Pre-Writing)", "P0", "Broken/dangling claim-graph node, BibTeX key, data/recman record, workspace file path, or unanchored manuscript_anchor."),
+    ("CGH-003", "Claim Graph (Pre-Writing)", "P1", "Claim epistemic strength exceeds its strongest valid supporting evidence node."),
+    ("CGH-004", "Claim Graph (Pre-Writing)", "P1", "Claim has a contradicting evidence edge without qualification edge, condition_scope, or concession framing."),
+    ("CGH-005", "Claim Graph (Pre-Writing)", "P1", "Claim marked requires_data lacks verified primary data/recman/table evidence."),
     ("CIT-001", "Citations & Cross-References", "P0", "Dangling citation key in manuscript missing from .bib file."),
     ("CIT-002", "Citations & Cross-References", "P2", "Uncited (orphan) BibTeX entry never referenced in manuscript."),
     ("CIT-005", "Reading-to-Writing Alignment", "P1", "Citation strength/tone inflation: L1 claim citing L3/L4/L5/Layer-1 or unhedged L2 claim citing L4/L5 notes or 3-column citation_strength.csv."),
     ("CON-001", "Revision Consistency", "P0", "Zero-CSV cross-section total sample size (n/N) drift across Abstract, Methods, Results, and Conclusion (with subgroup & attrition guards)."),
     ("CON-002", "Revision Consistency", "P0", "Zero-CSV Figure/Table caption vs. body text conflict on the same anchor's n or mean +/- SD (SI unit & rounding aware)."),
     ("CON-003", "Revision Consistency", "P0", "Zero-CSV repeated pr:metric=/pr:claim= tag or Abstract vs. Results/Conclusion headline metric drift."),
+    ("CON-004", "Revision Consistency", "P2", "Advisory: potential directional spin between Abstract/Conclusion positive claim and Results non-significant outcome on shared terms."),
     ("DAT-001", "Quantitative Source Verification", "P0", "Invalid/duplicate claim_id, unknown pr:metric key, unsupported op, or missing/out-of-workspace source_file (opt-in)."),
     ("DAT-002", "Quantitative Source Verification", "P0", "Source computation, filter syntax, rounding_mode, or regex error in data_claims.csv or metrics.json (opt-in)."),
     ("DAT-003", "Quantitative Source Verification", "P0", "Incompatible physical or statistical unit between source table / metrics.json and reported value (opt-in)."),
@@ -1838,6 +1909,15 @@ EXTRA_RULES_CATALOG: list[tuple[str, str, str, str]] = [
     ("REB-004", "Peer-Review Rebuttal", "P0", "Reviewer comment missing from response letter."),
     ("REB-005", "Peer-Review Rebuttal", "P0", "Inverted or out-of-bounds line number against revised manuscript."),
     ("REB-006", "Peer-Review Rebuttal", "P2", "Few verbatim quoted manuscript revisions relative to response items."),
+    ("REV-001", "Revision Closure", "P0", "Phantom revision quote, unchanged-v1 quote, unchanged target section, or wording drift (P1) against v2 manuscript."),
+    ("REV-002", "Revision Closure", "P0", "Reviewer/advisor comment missing or left with unresolved placeholders in the response letter."),
+    ("REV-003", "Revision Closure", "P1", "Rebuttal declining modification lacks substantive justification beyond polite boilerplate."),
+    ("REV-004", "Revision Closure", "P0", "Revision introduced a new P0/P1 audit regression in v2 that was absent in v1."),
+    ("STT-001", "Statistical Consistency", "P0", "Gross/decision statistical mismatch: reported p-value crosses alpha=0.05 relative to test statistic and df (rounding-interval aware)."),
+    ("STT-002", "Statistical Consistency", "P1", "Minor statistical p-value rounding/computation mismatch (same side of alpha=0.05) or Methods-level adjusted/one-tailed advisory."),
+    ("STT-003", "Statistical Consistency", "P0", "Impossible statistical boundary (p = 0.000, p > 1, |r| > 1, chi2/F < 0, non-positive df, or point estimate outside reported CI)."),
+    ("TBL-001", "Table Integrity", "P0", "Body prose citing a Table contradicts numeric cells in that structured Markdown/LaTeX/Word table."),
+    ("TBL-002", "Table Integrity", "P1", "Structural table anomaly (ragged column widths, Total-row sum mismatch) or dangling/uncited Table/Figure cross-reference."),
 ]
 
 

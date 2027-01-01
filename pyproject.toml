@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "paperrigor"
-version = "0.9.2"
-description = "Source-available, noncommercial, local-first, agent-native bilingual (EN/ZH) graduate reading-to-writing rigor workbench: pure-stdlib .docx/.pdf intake, multi-paper synthesis matrix & outline, v1-vs-v2 draft diff, Word advisor comment rebuttal, citation verification, zero-CSV consistency, decoupled recman bridge, and 20-tool stdio MCP server."
+version = "0.10.0"
+description = "Source-available, noncommercial, local-first, agent-native bilingual (EN/ZH) full-lifecycle scientific evidence & quality workbench: pre-writing Claim Graphs, pure-stdlib .docx/.pdf intake, statistical & table consistency, 3-way peer-review revision closure, edit-resilient multi-agent review ledger, decoupled recman bridge, and 24-tool stdio MCP server."
 readme = "README.md"
 license = "PolyForm-Noncommercial-1.0.0 AND CC-BY-NC-SA-4.0"
 license-files = ["LICENSE", "LICENSE-DOCS", "NOTICE", "THIRD_PARTY_NOTICES.md"]

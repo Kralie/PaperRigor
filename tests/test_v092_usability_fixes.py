@@ -428,8 +428,8 @@ def test_cli_webapp_and_mcp_expose_bibtex_free_linking_and_user_choices():
     assert body_off["summary"]["paper_count"] == 4
     assert len(body_off["paper_linking"]["ambiguous_candidates"]) == 2
 
-    # --- 3. MCP synthesize_reading_notes (still strictly 20 tools) ---
-    assert len(MCP_TOOLS) == 20
+    # --- 3. MCP synthesize_reading_notes (v0.10.0 strictly 24 tools) ---
+    assert len(MCP_TOOLS) == 24
     syn_tool = next(t for t in MCP_TOOLS if t["name"] == "synthesize_reading_notes")
     assert "paper_links" in syn_tool["inputSchema"]["properties"]
     assert "allow_auto_link" in syn_tool["inputSchema"]["properties"]
